@@ -208,7 +208,9 @@ int cfg_end(void){
 }
 void cfg_cancel(void){if(tx.path){tx.depth=1;tx.failed=1;cfg_end();}}
 DWORD WINAPI settings_read(const wchar_t*s,const wchar_t*k,const wchar_t*d,wchar_t*out,DWORD n,const wchar_t*path){
-    if(out&&n){wcsncpy(out,d?d:L"",n-1);out[n-1]=0;}
+    /* the default, the way the API leaves it: the string and its ending 0, nothing behind them (wcsncpy fills
+       all n characters, and callers pass sizes that the API never wrote to in full) */
+    if(out&&n){DWORD i=0;if(d)for(;i<n-1&&d[i];i++)out[i]=d[i];out[i]=0;}
     DWORD fallback=out&&n?(DWORD)wcslen(out):0;
     wchar_t*p=absolute(path);if(!p)return fallback;if(is_tx(p)){free(p);return GetPrivateProfileStringW(s,k,d,out,n,tx.stage);}
     HANDLE m=named_lock(L"Config",p);DWORD r=m?GetPrivateProfileStringW(s,k,d,out,n,p):fallback;unlock(m);free(p);return r;

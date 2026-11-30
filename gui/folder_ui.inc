@@ -699,7 +699,7 @@ fold_collect:
     and eax, 1
     mov r9d, eax                     ; S
     lea rcx, [rdi+SS_OPTS]
-    mov edx, 1023
+    mov edx, SS_OPTS_CCH
     lea r8, [f_opts]
     call _snwprintf
     invoke wcslen, &rdi+SS_OPTS

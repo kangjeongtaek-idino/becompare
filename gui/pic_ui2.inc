@@ -245,7 +245,7 @@ pv_collect:
     invoke GetDlgItem, rsi, ID_EDIT_TOL
     invoke GetWindowTextW, rax, &rsp+96, 12
     mov r9, [rbx+PX_MODE]
-    invoke _snwprintf, &rdi+SS_OPTS, 1023, &f_opts, r9, &rsp+96
+    invoke _snwprintf, &rdi+SS_OPTS, SS_OPTS_CCH, &f_opts, r9, &rsp+96
     EPILOG 256
 
 pv_opts_apply:

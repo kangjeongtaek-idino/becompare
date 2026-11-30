@@ -1508,7 +1508,7 @@ tb_collect:
     invoke GetDlgItem, rsi, ID_EDIT_IGN
     invoke GetWindowTextW, rax, &rsp+240, 60
     ; "%d%d%d%d%d|key|tol|ign"  (5 flag digits then three fields)
-    invoke _snwprintf, &rdi+SS_OPTS, 1023, &f_opts, r12, r13, r14, r15, [rsp+96], &rsp+112, &rsp+160, &rsp+240
+    invoke _snwprintf, &rdi+SS_OPTS, SS_OPTS_CCH, &f_opts, r12, r13, r14, r15, [rsp+96], &rsp+112, &rsp+160, &rsp+240
     EPILOG 640
 
 ; tb_opts_apply(hwnd, sess): restore controls from "FCTDS|key|tol|ign"

@@ -9,7 +9,8 @@
 %define SS_PATHB  1072
 %define SS_PATHC  2112
 %define SS_PATHO  3152
-%define SS_OPTS   4192
+%define SS_OPTS   4192              ; wchar[512]: SS_OPTS_CCH characters and the ending 0
+%define SS_OPTS_CCH 511
 %define SS_TITLE  5216
 %define SS_EMBED  5376              ; a view inside another view (the preview of the folder compare): no toolbar, not a tab
 %define SS_SIZE   5384

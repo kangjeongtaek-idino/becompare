@@ -12,6 +12,7 @@ extern void *read_file_bytes(const wchar_t*,uint64_t*);
 extern void *read_file_bytes_limit(const wchar_t*,uint64_t*,uint64_t);
 struct block{const void*p;uint64_t n;};
 extern int safe_writev(const wchar_t*,const struct block*,uint64_t);
+extern DWORD WINAPI settings_read(const wchar_t*,const wchar_t*,const wchar_t*,wchar_t*,DWORD,const wchar_t*);
 /* the converter hooks of textlib.asm are not part of this unit test */
 int tl_convert(const wchar_t*p,wchar_t*o){(void)p;(void)o;return 0;}
 int tl_isconv(const wchar_t*p){(void)p;return 0;}
@@ -76,6 +77,25 @@ int main(void){
   check(safe_writev(L"target.txt",bl,3)==1&&content((const unsigned char*)"head--tail",10),"three-block save");
   struct block b2[3]={{"a",1},{"bc",2},{"def",3}};check(safe_writev(L"target.txt",b2,3)==1&&content((const unsigned char*)"abcdef",6),"three-block save replaces");
   seed();fault=1;int r3=safe_writev(L"target.txt",b2,3);fault=0;check(!r3&&content((const unsigned char*)"ORIGINAL",8),"failed three-block save preserves original");}
+ /* settings_read stands in for GetPrivateProfileStringW everywhere: like the API it writes the string and its
+    ending 0 and nothing behind them. It used to fill the whole size it was given, and the session record's
+    options field was read with twice its size: opening any session file wrote past the record. */
+ {wchar_t buf[64];int clean=1;DWORD r;
+  for(int i=0;i<64;i++)buf[i]=0x7777;
+  r=settings_read(L"None",L"Key",L"dflt",buf,64,L"no-such-settings.ini");
+  for(int i=5;i<64;i++)clean&=buf[i]==0x7777;
+  check(r==4&&!wcscmp(buf,L"dflt")&&clean,"a default value leaves the rest of the buffer alone");
+  for(int i=0;i<64;i++)buf[i]=0x7777;
+  settings_read(L"None",L"Key",L"a long default",buf,5,L"no-such-settings.ini");
+  check(!wcscmp(buf,L"a lo")&&buf[5]==0x7777,"a default longer than the buffer is cut to fit it");
+  for(int i=0;i<64;i++)buf[i]=0x7777;
+  settings_read(L"None",L"Key",NULL,buf,64,L"no-such-settings.ini");
+  check(buf[0]==0&&buf[1]==0x7777,"no default is an empty string");
+  FILE*f=fopen("read.ini","wb");fputs("[S]\r\nK=value\r\n",f);fclose(f);clean=1;
+  for(int i=0;i<64;i++)buf[i]=0x7777;
+  r=settings_read(L"S",L"K",L"dflt",buf,64,L"read.ini");
+  for(int i=6;i<64;i++)clean&=buf[i]==0x7777;
+  check(r==5&&!wcscmp(buf,L"value")&&clean,"a stored value is read the same way");}
  WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW(L"BCA*.tmp",&fd);check(h==INVALID_HANDLE_VALUE,"temporary files cleaned");if(h!=INVALID_HANDLE_VALUE)FindClose(h);
  printf("%d checks, %d failures\n",checks,failed);return failed?1:0;
 }

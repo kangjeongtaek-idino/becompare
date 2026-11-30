@@ -267,5 +267,23 @@ assert not any((ex/f).exists() for f in ["e4.docx","e7.docx"])
 print("PASS export file contents")
 assert (rec/"0.dat").read_text()=="kept" and len(list(rec.parent.iterdir()))==1, "an unattended run must leave crash recovery snapshots alone"
 print("PASS unattended runs neither offer nor remove a crash recovery snapshot")
+# session files (.bcs): the folders and the compare options come from the file. Reading one used to write
+# past the session record (heap corruption, 0xC0000374) whatever it held, so each of these ended in a crash.
+sd=fixtures/"sessions"
+for d,text in [("a","same size"),("b","same size"),("c","same SIZE")]:
+    (sd/d).mkdir(parents=True); (sd/d/"x.txt").write_text(text); os.utime(sd/d/"x.txt",(1700000000,1700000000))
+def session(name,kind,a,b,opts=None):
+    lines=["[Session]","Type="+kind,"A="+str(a),"B="+str(b)]+(["Opts="+opts] if opts is not None else [])
+    (sd/name).write_text("\n".join(lines)+"\n",encoding="utf-16"); return str(sd/name)
+for name,kind,a,b,opts,expected in [
+    ("session file: equal folders","folder",sd/"a",sd/"b","11000000|",0),
+    ("session file: size + time do not see a changed letter","folder",sd/"a",sd/"c","11000000|",0),
+    ("session file: compare by content does","folder",sd/"a",sd/"c","11100000|",1),
+    ("session file: compare by CRC does","folder",sd/"a",sd/"c","11000010|",1),
+    ("session file without options","folder",sd/"a",sd/"c",None,0),
+    ("session file: a text compare","text",sd/"a"/"x.txt",sd/"c"/"x.txt",None,1),
+    ("session file: options as long as the field allows","folder",sd/"a",sd/"b","11000000|"+"*.tmp;"*83,0),
+]:
+    cli(name,[session(name.replace(":","").replace(" ","_")+".bcs",kind,a,b,opts),"/exit"],expected)
 (fixtures/"cli-results.json").write_text(json.dumps(LOG,indent=2),encoding="utf-8")
 print("All regression checks passed:",unit_checks["test_safe_save"],"save +",unit_checks["test_view_state"],"state/worker +",unit_checks["test_rules"],"substitution rule +",concurrency_checks,"concurrency +",recover_checks,"recovery +",remote_count,"remote (FTPS"+(", SFTP" if sftp_ran else "; SFTP skipped")+") +",ui_checks,"UI +",archive_count,"archive +",len(LOG),"CLI cases + 1 temporary-folder check")

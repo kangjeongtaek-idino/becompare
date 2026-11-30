@@ -1411,7 +1411,7 @@ tv_collect:
     mov ebp, eax
     invoke GetDlgItem, rsi, ID_EDIT_CMT
     invoke GetWindowTextW, rax, &rsp+96, 60
-    invoke _snwprintf, &rdi+SS_OPTS, 1023, &f_opts, r12, r13, r14, r15, rbp, &rsp+96
+    invoke _snwprintf, &rdi+SS_OPTS, SS_OPTS_CCH, &f_opts, r12, r13, r14, r15, rbp, &rsp+96
     EPILOG 640
 
 tv_opts_apply:
