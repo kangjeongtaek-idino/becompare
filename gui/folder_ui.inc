@@ -953,14 +953,18 @@ fold_start:
     invoke set_status, &s_scanning_0
     EPILOG 64
 .bad:
+    call rm_error                    ; a remote side that did not open says why
+    lea rdi, [s_badpath]
+    test rax, rax
+    cmovnz rdi, rax
     test qword [g_batch], 4
     jz .badui
     mov qword [g_exitcode], 2
-    invoke set_status, &s_badpath
+    invoke set_status, rdi
     invoke PostMessageW, [g_hframe], WM_CLOSE, 0, 0
     EPILOG 64
 .badui:
-    invoke msgbox, rsi, &s_badpath, MB_OK|MB_ICONWARNING
+    invoke msgbox, rsi, rdi, MB_OK|MB_ICONWARNING
     EPILOG 64
 .busy:
     invoke msgbox, rsi, &s_busy, MB_OK|MB_ICONWARNING

@@ -94,8 +94,27 @@ fold_open_root:
     mov r13, r8
     invoke ftp_is_url, r13
     test eax, eax
-    jz .local
+    jz .rmq
     invoke ftp_open, rbx, r12, r13
+    EPILOG 128
+.rmq:
+    invoke rm_is_url, r13            ; ftpes:// ftps:// sftp://
+    test eax, eax
+    jz .local
+    test qword [g_policy], 4
+    jnz .bad
+    lea r14, [rbx+F_FTPP]
+    test r12d, r12d
+    jz .rmo
+    lea r14, [rbx+F_FTPP+1040]
+.rmo:
+    invoke rm_open, r13, r14
+    test rax, rax
+    jz .bad
+    mov [rbx+F_FTPC+r12*8], rax
+    mov qword [rbx+F_KIND+r12*8], 2
+    bts qword [rbx+F_RMF], r12
+    mov eax, 1
     EPILOG 128
 .local:
     invoke GetFileAttributesW, r13
