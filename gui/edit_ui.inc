@@ -624,7 +624,7 @@ ed_proc:
     invoke get_chk, rsi, ID_ED_SYN
     mov ebx, eax
     invoke get_chk, rsi, ID_ED_CASE
-    invoke _snwprintf, &r14+SS_OPTS, 1023, &f_ed_opts, rbx, rax
+    invoke _snwprintf, &r14+SS_OPTS, SS_OPTS_CCH, &f_ed_opts, rbx, rax
     jmp .zero
 .saveall:
     invoke SendMessageW, [r15+E_HR], EM_GETMODIFY, 0, 0

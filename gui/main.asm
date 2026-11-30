@@ -685,7 +685,7 @@ sess_new:
     test r15, r15
     jz .done
     lea rcx, [rbx+SS_OPTS]
-    invoke wcsncpy, rcx, r15, 1023
+    invoke wcsncpy, rcx, r15, SS_OPTS_CCH
 .done:
     mov rax, rbx
     EPILOG 64
@@ -1321,7 +1321,7 @@ session_read:
     invoke GetPrivateProfileStringW, r13, &k_b, &s_empty, &rbx+SS_PATHB, 519, r12
     invoke GetPrivateProfileStringW, r13, &k_c, &s_empty, &rbx+SS_PATHC, 519, r12
     invoke GetPrivateProfileStringW, r13, &k_out, &s_empty, &rbx+SS_PATHO, 519, r12
-    invoke GetPrivateProfileStringW, r13, &k_opts, &s_empty, &rbx+SS_OPTS, 1023, r12
+    invoke GetPrivateProfileStringW, r13, &k_opts, &s_empty, &rbx+SS_OPTS, SS_OPTS_CCH, r12
     invoke sess_open, rbx
     test rax, rax
     jnz .ret

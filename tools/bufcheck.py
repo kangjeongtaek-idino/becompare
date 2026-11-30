@@ -1,6 +1,8 @@
 # bufcheck.py - static check: a stack buffer handed to a length-limited call must fit in the frame of its function.
 #   Run from the repository root: python tools/bufcheck.py   (prints 'overflows: 0' when clean)
 #   PROLOG n: locals are [rsp+32 .. rsp+n+8). A call "invoke f, &rsp+OFF, COUNT" writes COUNT wide chars (+ NUL).
+#   The same for a field of the session record: "invoke f, &reg+SS_FIELD, COUNT" must fit between SS_FIELD and
+#   the field after it, with room for the ending NUL where the call does not write one itself.
 import glob, re, sys
 
 ROOT = 'gui/'
@@ -17,6 +19,7 @@ API = {
     'GetClassNameW': (1, 2, 2, 0),
     'GetCurrentDirectoryW': (1, 0, 2, 0),
     'LoadStringW': (2, 3, 2, 0),
+    'GetPrivateProfileStringW': (3, 4, 2, 0), 'settings_read': (3, 4, 2, 0),   # count includes the NUL
     'memset': (0, 2, 1, 0),
     'memcpy': (0, 2, 1, 0),
     'browse_folder': (1, None, 2, 520), 'browse_open': (1, None, 2, 520), 'browse_save': (1, None, 2, 520),
@@ -128,6 +131,19 @@ for asm in sorted(glob.glob(ROOT + '*.asm')):
         if bi >= len(args) or (ci is not None and ci >= len(args)):
             continue
         b = args[bi]
+        mf = re.match(r'&\s*\w+\s*\+\s*(SS_\w+)$', b)
+        if mf and ci is not None:         # a field of the session record (inc/app.inc)
+            fields = sorted(v for v in (ev(d, defs) for k, d in defs.items() if re.fullmatch(r'SS_[A-Z]+', k)) if v is not None)
+            start, cnt = ev(mf.group(1), defs), ev(args[ci].lstrip('#'), defs)
+            after = [v for v in fields if start is not None and v > start]
+            if cnt is not None and after:
+                room = after[0] - start
+                need = (cnt + (1 if fn in ('wcsncpy', '_snwprintf', 'bc_snwprintf') else 0)) * unit   # these leave the NUL to the caller
+                if need > room:
+                    bad += 1
+                    print('%s:%d %s: %s field %s holds %d bytes, the call may use %d (over by %d)' % (
+                        path.replace(chr(92), '/'), no, fname, fn, mf.group(1), room, need, need - room))
+            continue
         mb = re.match(r'&\s*rsp\s*\+\s*(.+)$', b)
         if not mb:
             continue

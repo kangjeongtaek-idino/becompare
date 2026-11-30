@@ -1877,7 +1877,7 @@ fm_proc:
     invoke GetDlgItem, rsi, ID_EDIT_O
     invoke GetWindowTextW, rax, &r14+SS_PATHO, 519
     invoke get_chk, rsi, ID_CHKF
-    invoke _snwprintf, &r14+SS_OPTS, 1023, &f_opts, rax
+    invoke _snwprintf, &r14+SS_OPTS, SS_OPTS_CCH, &f_opts, rax
     jmp .zero
 .theme:
     invoke fm_theme, r15, rsi

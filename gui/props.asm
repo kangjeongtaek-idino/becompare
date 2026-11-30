@@ -510,7 +510,7 @@ pp_proc:
 .collect:
     invoke pb_collect, rsi, r14
     invoke get_chk, rsi, ID_CHKD
-    invoke _snwprintf, &r14+SS_OPTS, 1023, &f_opts, rax
+    invoke _snwprintf, &r14+SS_OPTS, SS_OPTS_CCH, &f_opts, rax
     jmp .zero
 .theme:
     invoke pp_theme, r15, rsi
