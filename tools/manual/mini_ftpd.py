@@ -4,6 +4,8 @@ python mini_ftpd.py ROOT PORT                          plain FTP
 python mini_ftpd.py ROOT PORT --tls explicit CERT.pem  FTP over TLS after AUTH TLS (ftpes://)
 python mini_ftpd.py ROOT PORT --tls implicit CERT.pem  TLS from the first byte (ftps://)
     --no-mlsd     only the old LIST listing (no MLSD, no FEAT)
+    --max-conn N  no more than N connections at a time; a further one is told 421 and closed
+    --delay MS    every command is answered MS milliseconds late (a round trip of MS on the control connection)
     --log FILE    one line per data connection: what was sent, whether it was encrypted, and whether the
                   TLS session of the control connection was resumed (many servers insist on that)
 
@@ -15,6 +17,9 @@ ROOT = os.path.abspath(sys.argv[1]); PORT = int(sys.argv[2]); opts = sys.argv[3:
 TLS = opts[opts.index('--tls') + 1] if '--tls' in opts else None
 MLSD = '--no-mlsd' not in opts
 LOGFILE = opts[opts.index('--log') + 1] if '--log' in opts else None
+DELAY = int(opts[opts.index('--delay') + 1]) / 1000 if '--delay' in opts else 0
+MAXCONN = int(opts[opts.index('--max-conn') + 1]) if '--max-conn' in opts else 0
+active = 0; activelock = threading.Lock()
 ctx = None
 if TLS:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -58,6 +63,7 @@ def handle(c):
     while True:
         line = f.readline()
         if not line: break
+        if DELAY: time.sleep(DELAY)
         s = line.decode('utf-8', 'replace').strip(); cmd, _, arg = s.partition(' '); cmd = cmd.upper()
         if cmd == 'AUTH' and TLS == 'explicit' and arg.upper() == 'TLS':
             c.sendall(b'234 go ahead\r\n'); c = ctx.wrap_socket(c, server_side=True); f = c.makefile('rb'); secure = True
@@ -117,8 +123,18 @@ def handle(c):
     c.close()
 
 def serve(c):
-    try: handle(c)
+    global active
+    with activelock:
+        active += 1; refused = MAXCONN and active > MAXCONN
+    try:
+        if refused:
+            log('refused: too many connections')
+            if TLS == 'implicit': c = ctx.wrap_socket(c, server_side=True)
+            c.sendall(b'421 too many connections\r\n'); c.close()
+        else: handle(c)
     except OSError: pass
+    finally:
+        with activelock: active -= 1
 
 srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); srv.bind(('127.0.0.1', PORT)); srv.listen(5)
 print('listening', PORT, ROOT, flush=True)

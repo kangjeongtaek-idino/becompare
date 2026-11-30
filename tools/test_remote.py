@@ -87,8 +87,8 @@ def remote_checks(test_exe, app_exe, work, env):
         assert r.returncode == 0 and m, (args, r.returncode, r.stdout, r.stderr)
         total += int(m.group(1))
 
-    def trust(port, value):
-        ini.write_text(f"[RemoteTrust]\n127.0.0.1:{port}={value}\n", encoding="utf-16")
+    def trust(port, value, more=""):
+        ini.write_text(f"[RemoteTrust]\n127.0.0.1:{port}={value}\n" + more, encoding="utf-16")
 
     def trusted():
         return ini.exists() and fp in ini.read_text(encoding="utf-16")
@@ -138,6 +138,20 @@ def remote_checks(test_exe, app_exe, work, env):
     app("folder compare: an FTPS side that differs", ["folder", url, changed, "/exit"], 1)
     app("folder compare: an FTPS folder that is not there is an error", ["folder", url + "nowhere", tree, "/exit"], 2)
     s.stop()
+    # --- fetching ahead must not change an answer: a server that allows one connection only (the workers
+    #     get none), and the setting that turns the workers off
+    s = _Server(tree, work / "one.log", "--tls", "explicit", CERT, "--max-conn", "1")
+    trust(s.port, fp)
+    unit("tree", f"ftpes://127.0.0.1:{s.port}/", ini, tree, 1)
+    assert any("refused" in l for l in s.lines()), s.lines()
+    passed("an FTPS server that refuses further connections is read over the one it allows")
+    s.stop()
+    s = _Server(tree, work / "single.log", "--tls", "explicit", CERT, "--max-conn", "1")
+    trust(s.port, fp, "[Remote]\nConnections=1\n")
+    unit("tree", f"ftpes://127.0.0.1:{s.port}/", ini, tree, 1)
+    assert not any("refused" in l for l in s.lines()), s.lines()
+    passed("[Remote] Connections=1 opens no further connection")
+    s.stop()
     # --- FTPS, implicit TLS
     s = _Server(tree, work / "ftps.log", "--tls", "implicit", CERT)
     trust(s.port, fp)
@@ -158,7 +172,23 @@ def remote_checks(test_exe, app_exe, work, env):
     s.stop()
     if kept is None: app_ini.unlink()
     else: app_ini.write_bytes(kept)
-    # --- SFTP
+    # --- SFTP packets against tools/manual/mini_sftpd.py: a server that answers in order and in full, and one
+    #     that returns short reads and answers out of order (both are allowed; downloads keep many reads under way)
+    mini = f'"{sys.executable}" "{ROOT / "tools/manual/mini_sftpd.py"}" "{tree}"'
+    for name, more in [("in order", ""), ("short reads, answers out of order", " --short --shuffle"), ("a slow line", " --delay 15")]:
+        unit("tree", "sftp://tester@sftp.invalid/", ini, tree, 1, e=dict(env, BC_SFTP_SERVER=mini + more))
+        passed("SFTP listing and download against a server with " + name if more else "SFTP listing and download against a plain server")
+    marker = work / "died"
+    unit("tree", "sftp://tester@sftp.invalid/", ini, tree, 1, e=dict(env, BC_SFTP_SERVER=mini + f' --die-once "{marker}" 40'))
+    assert marker.exists(); passed("an SFTP connection that breaks while several operations are under way is made again, once, and the tree is whole")
+    ini.write_text("[Remote]\nConnections=1\n", encoding="utf-16")
+    unit("tree", "sftp://tester@sftp.invalid/", ini, tree, 1, e=dict(env, BC_SFTP_SERVER=mini + " --short"))
+    passed("SFTP with [Remote] Connections=1 (one operation at a time)")
+    ini.write_text("[Options]\n", encoding="utf-16")
+    left = [p for p in (Path(env["TEMP"]) / "BeCompareAsm").glob("*_rm*")] if (Path(env["TEMP"]) / "BeCompareAsm").exists() else []
+    assert not left, left
+    passed("files fetched ahead and their folder are gone when the connection is closed")
+    # --- SFTP against the sftp-server of OpenSSH
     server = _sftp_server()
     if server:
         e = dict(env, BC_SFTP_SERVER=f'"{server}"')

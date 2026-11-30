@@ -3,7 +3,9 @@
 
    test_remote urls
    test_remote open URL INI batch(0|1) answer(yes|no) expect(ok|fail) prompts
-   test_remote tree URL INI LOCALDIR precise(0|1)      the remote tree must equal LOCALDIR: names, kinds,
+   test_remote walk URL INI LOCALDIR content(0|1)      prints how long listing (and downloading) the whole tree takes
+   test_remote time URL INI FILE                    prints how long the download of FILE takes
+   test_remote tree URL INI LOCALDIR precise(0|1)     the remote tree must equal LOCALDIR: names, kinds,
                                                        sizes, times, and the bytes of every file */
 #include <windows.h>
 #include <stdint.h>
@@ -20,6 +22,7 @@ extern void *rm_list(void*,const wchar_t*,uint64_t*);
 extern void rm_list_free(void*,uint64_t);
 extern int rm_get(void*,const wchar_t*,const wchar_t*);
 extern int rm_precise(void*);
+extern void rm_want(void*,const wchar_t*,const RmEnt*,uint64_t,const RmEnt*,uint64_t);
 extern const wchar_t *rm_error(void);
 
 wchar_t g_ini[600]; uint64_t g_batch; HWND g_hframe;
@@ -40,9 +43,31 @@ static unsigned char *slurp(const wchar_t *path,DWORD *n){
 }
 static int trees_ok=1,files_seen,dirs_seen,bytes_ok=1,times_ok=1;
 static wchar_t scratch[600];
+static int lists_only;
+static int by_name(const void *a,const void *b){ return _wcsicmp(((const RmEnt*)a)->name,((const RmEnt*)b)->name); }
+/* what the scan of Folder Compare does before it compares the files of a directory by content: both listings
+   in name order go to rm_want, which may start fetching ahead */
+static void hint(void *h,const wchar_t *remote,const wchar_t *local,RmEnt *e,uint64_t n){
+    wchar_t pat[900]; WIN32_FIND_DATAW fd; RmEnt *o=0; uint64_t m=0,cap=0;
+    swprintf(pat,900,L"%ls\\*",local);
+    HANDLE f=FindFirstFileW(pat,&fd); if(f==INVALID_HANDLE_VALUE)return;
+    do {
+        if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L".."))continue;
+        if(m==cap){ cap=cap?cap*2:64; o=realloc(o,cap*sizeof *o); }
+        o[m].name=_wcsdup(fd.cFileName); o[m].attr=fd.dwFileAttributes; o[m].pad=0;
+        o[m].size=(uint64_t)fd.nFileSizeHigh<<32|fd.nFileSizeLow; o[m].mtime=0; m++;
+    } while(FindNextFileW(f,&fd));
+    FindClose(f);
+    if(n)qsort(e,n,sizeof *e,by_name);
+    if(m)qsort(o,m,sizeof *o,by_name);
+    rm_want(h,remote,e,n,o,m);
+    for(uint64_t i=0;i<m;i++)free(o[i].name);
+    free(o);
+}
 static void walk(void *h,const wchar_t *remote,const wchar_t *local,int precise){
     uint64_t n; RmEnt *e=rm_list(h,remote,&n); wchar_t pat[900],lp[900],rp[1200]; WIN32_FIND_DATAW fd; uint64_t found=0;
     if(n==(uint64_t)-1){ trees_ok=0; return; }
+    if(!lists_only)hint(h,remote,local,e,n);
     swprintf(pat,900,L"%ls\\*",local);
     HANDLE f=FindFirstFileW(pat,&fd);
     if(f==INVALID_HANDLE_VALUE){ trees_ok=0; rm_list_free(e,n); return; }
@@ -56,6 +81,7 @@ static void walk(void *h,const wchar_t *remote,const wchar_t *local,int precise)
         if(dir!=((m->attr&FILE_ATTRIBUTE_DIRECTORY)!=0)){ trees_ok=0; continue; }
         if(dir){ dirs_seen++; walk(h,rp,lp,precise); continue; }
         files_seen++;
+        if(lists_only)continue;
         uint64_t size=(uint64_t)fd.nFileSizeHigh<<32|fd.nFileSizeLow, mt=(uint64_t)fd.ftLastWriteTime.dwHighDateTime<<32|fd.ftLastWriteTime.dwLowDateTime;
         if(m->size!=size){ trees_ok=0; printf("  size of %ls: %llu, expected %llu\n",fd.cFileName,(unsigned long long)m->size,(unsigned long long)size); }
         uint64_t apart=m->mtime>mt?m->mtime-mt:mt-m->mtime;
@@ -127,6 +153,26 @@ int wmain(int argc,wchar_t **argv){
             swprintf(path,1200,L"%ls/no-such-dir",argv[2]);
             check(!rm_open(path,base)&&rm_error(),"an address whose directory is not there does not open");
         }
+    } else if(argc==5&&!wcscmp(argv[1],L"time")){               /* how long one download takes (measurements, no checks) */
+        wcscpy(g_ini,argv[3]); g_batch=4;
+        GetTempPathW(500,scratch); wcscat(scratch,L"bc_remote_time.bin");
+        void *h=rm_open(argv[2],base); if(!h){ printf("open failed\n"); return 1; }
+        swprintf(path,1200,L"%ls/%ls",base,argv[4]);
+        LARGE_INTEGER f,t0,t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+        int ok=rm_get(h,path,scratch); QueryPerformanceCounter(&t1);
+        WIN32_FILE_ATTRIBUTE_DATA d; memset(&d,0,sizeof d); GetFileAttributesExW(scratch,GetFileExInfoStandard,&d);
+        printf("ok=%d bytes=%llu ms=%lld\n",ok,(unsigned long long)d.nFileSizeHigh<<32|d.nFileSizeLow,(long long)((t1.QuadPart-t0.QuadPart)*1000/f.QuadPart));
+        DeleteFileW(scratch); rm_close(h); return !ok;
+    } else if(argc==6&&!wcscmp(argv[1],L"walk")){               /* how long the whole tree takes, the way a scan asks for it */
+        wcscpy(g_ini,argv[3]); g_batch=4; lists_only=!_wtoi(argv[5]);
+        GetTempPathW(500,scratch); wcscat(scratch,L"bc_remote_walk.bin");
+        LARGE_INTEGER f,t0,t1; QueryPerformanceFrequency(&f);
+        void *h=rm_open(argv[2],base); if(!h){ printf("open failed\n"); return 1; }
+        QueryPerformanceCounter(&t0); walk(h,base,argv[4],1); QueryPerformanceCounter(&t1);
+        printf("ok=%d dirs=%d files=%d ms=%lld\n",trees_ok&&bytes_ok,dirs_seen,files_seen,(long long)((t1.QuadPart-t0.QuadPart)*1000/f.QuadPart));
+        QueryPerformanceCounter(&t0); rm_close(h); QueryPerformanceCounter(&t1);
+        printf("close ms=%lld\n",(long long)((t1.QuadPart-t0.QuadPart)*1000/f.QuadPart));
+        return !(trees_ok&&bytes_ok);
     } else { printf("usage\n"); return 2; }
     printf("%d checks, %d failures\n",checks,failed);
     return failed!=0;

@@ -46,20 +46,29 @@ typedef struct {
     unsigned char *in; size_t inlen, incap;       /* received, not yet decrypted */
     unsigned char *pl; size_t plen, ppos, plcap;  /* decrypted, not yet handed out */
 } Conn;
+struct Wt; struct Pool;
+typedef struct Wt Wt; typedef struct Pool Pool;
+typedef struct { uint32_t id; Wt *w; } Pend;         /* a request under way and the operation that waits for its answer */
 typedef struct Rm {
     int kind, implicit, port, precise, haspass, batch;
     wchar_t host[260], user[260], pass[260];
     CRITICAL_SECTION cs;
     /* FTPS */
-    CredHandle cred; int hascred, mlsd, noepsv; Conn ctl; unsigned char certhash[32];
+    CredHandle cred; int hascred, mlsd, mlsd_cwd, noepsv; Conn ctl; unsigned char certhash[32];
     char rb[4096]; int rlen, rpos;
-    /* SFTP */
-    HANDLE proc, hin, hout, herr, pwonce; uint32_t id;
+    /* SFTP: one connection carries several operations at a time (see Wt) */
+    HANDLE proc, hin, hout, herr, pwonce, reader;
+    CRITICAL_SECTION wl, tl;                      /* wl: writing to hin; tl: pend, the queues of the waiters, dead, gen */
+    Pend *pend; int npend, cappend, dead; uint32_t gen; volatile LONG idc;
+    /* fetching ahead */
+    struct Pool *pool; volatile LONG *stop;       /* *stop: the connection is being closed, give up what is under way */
 } Rm;
 
 static wchar_t rm_err[900];
 static int rm_err_set;
+static DWORD tls_quiet=TLS_OUT_OF_INDEXES;
 static void err(const wchar_t *fmt,...){
+    if(tls_quiet!=TLS_OUT_OF_INDEXES&&TlsGetValue(tls_quiet))return;      /* a worker that fetches ahead: the scan repeats and reports */
     va_list a; va_start(a,fmt); _vsnwprintf(rm_err,899,fmt,a); va_end(a); rm_err[899]=0; rm_err_set=1;
 }
 /* rm_error() -> why the last rm_open failed (once), or 0 */
@@ -390,7 +399,7 @@ static int ftp_xfer(Rm *r,const char *cmd,Sink sink,void *ctx){
     int ok=tls_start(r,&d,1);
     if(ok){
         char *buf=malloc(65536); int k=-1;
-        while(buf&&(k=conn_read(&d,buf,65536))>0)if(!sink(ctx,buf,k)){ k=-1; break; }
+        while(buf&&(k=conn_read(&d,buf,65536))>0)if((r->stop&&*r->stop)||!sink(ctx,buf,k)){ k=-1; break; }
         free(buf); ok=k==0;
     }
     conn_close(r,&d);
@@ -458,15 +467,24 @@ static void parse_list(List *l,char *line){
     }
 }
 static int ftps_list(Rm *r,const char *path,List *l){
-    int code=ftp_cmd(r,0,0,"CWD %s",*path?path:"/");
-    if(code<0)return LOST;
-    if(code/100!=2)return NO;
-    Buf b={0}; int res=NO;
+    Buf b={0}; int res=NO,code;
+    if(r->mlsd&&!r->mlsd_cwd){                                        /* MLSD takes the directory: one round trip less than CWD + MLSD */
+        char cmd[2300];
+        if(snprintf(cmd,sizeof cmd,"MLSD %s",*path?path:"/")>=(int)sizeof cmd)return NO;
+        res=ftp_xfer(r,cmd,sink_buf,&b);
+        if(res!=NO){ if(res==OK&&!b.bad)goto parse; free(b.p); return res; }
+        b.n=0;                                                        /* no such directory, or a server that wants CWD first */
+    }
+    code=ftp_cmd(r,0,0,"CWD %s",*path?path:"/");
+    if(code<0){ free(b.p); return LOST; }
+    if(code/100!=2){ free(b.p); return NO; }
     if(r->mlsd){
         res=ftp_xfer(r,"MLSD",sink_buf,&b);
+        if(res==OK)r->mlsd_cwd=1;                                     /* it is the argument this server refuses */
         if(res==NO&&!b.n){ r->mlsd=r->precise=0; }                    /* announced but refused: the old listing */
     }
     if(!r->mlsd){ b.n=0; res=ftp_xfer(r,"LIST",sink_buf,&b); }
+parse:
     if(res==OK&&!b.bad){
         b_u8(&b,0);
         for(char *line=(char*)b.p,*next;line&&*line;line=next){
@@ -485,7 +503,7 @@ static int ftps_get(Rm *r,const char *path,HANDLE file){
 }
 
 /* ------------------------------------------------------------------------------------------ SFTP */
-enum { FXP_INIT=1,FXP_VERSION=2,FXP_OPEN=3,FXP_CLOSE=4,FXP_READ=5,FXP_OPENDIR=11,FXP_READDIR=12,FXP_REALPATH=16,FXP_STAT=17,
+enum { FXP_INIT=1,FXP_VERSION=2,FXP_OPEN=3,FXP_CLOSE=4,FXP_READ=5,FXP_FSTAT=8,FXP_OPENDIR=11,FXP_READDIR=12,FXP_REALPATH=16,FXP_STAT=17,
        FXP_STATUS=101,FXP_HANDLE=102,FXP_DATA=103,FXP_NAME=104,FXP_ATTRS=105, FX_EOF=1 };
 typedef struct { int has_size,has_perm,has_time; uint64_t size; uint32_t perm,mtime; } Attr;
 static int pipe_write(HANDLE h,const void *p,size_t n){
@@ -498,16 +516,14 @@ static int pipe_read(HANDLE h,void *p,size_t n){
     while(n){ if(!ReadFile(h,b,(DWORD)n,&k,NULL)||!k)return 0; b+=k; n-=k; }
     return 1;
 }
-/* sf_send(r, type, payload): the payload buffer is consumed */
-static int sf_send(Rm *r,int type,Buf *pl){
-    unsigned char head[5]; uint32_t len=(uint32_t)pl->n+1; int ok=!pl->bad;
+/* raw_write(r, type, payload): one packet onto the pipe */
+static int raw_write(Rm *r,int type,const Buf *pl){
+    unsigned char head[5]; uint32_t len=(uint32_t)pl->n+1;
     head[0]=len>>24; head[1]=len>>16; head[2]=len>>8; head[3]=len; head[4]=(unsigned char)type;
-    ok=ok&&pipe_write(r->hin,head,5)&&pipe_write(r->hin,pl->p,pl->n);
-    free(pl->p); memset(pl,0,sizeof *pl);
-    return ok;
+    return !pl->bad&&pipe_write(r->hin,head,5)&&pipe_write(r->hin,pl->p,pl->n);
 }
-/* sf_recv(r, out) -> the type of the packet (payload in out, to be freed) or -1 */
-static int sf_recv(Rm *r,Buf *out){
+/* raw_recv(r, out) -> the type of the next packet on the pipe (payload in out, to be freed) or -1 */
+static int raw_recv(Rm *r,Buf *out){
     unsigned char head[5]; memset(out,0,sizeof *out);
     if(!pipe_read(r->hout,head,5))return -1;
     uint32_t len=(uint32_t)head[0]<<24|(uint32_t)head[1]<<16|(uint32_t)head[2]<<8|head[3];
@@ -516,9 +532,90 @@ static int sf_recv(Rm *r,Buf *out){
     if(!out->p||!pipe_read(r->hout,out->p,out->n)){ free(out->p); out->p=0; return -1; }
     return head[4];
 }
+/* Several operations share one SFTP connection: every request carries an id, a thread reads the answers
+   and hands each to the operation that asked. An operation is one Wt (waiter), current for its thread
+   between wt_begin and wt_end. A connection that breaks (or is replaced: gen) fails every operation that
+   was under way on it; each then asks for a reconnect and whoever comes first does it (sf_revive). */
+typedef struct Pkt { struct Pkt *next; int type; Buf b; } Pkt;
+struct Wt { HANDLE ev; Pkt *head,*tail; uint32_t gen; };
+static DWORD tls_wt=TLS_OUT_OF_INDEXES;
+static uint32_t sf_id(Rm *r){ return (uint32_t)InterlockedIncrement(&r->idc); }
+static void sf_wake_all(Rm *r){ for(int i=0;i<r->npend;i++)SetEvent(r->pend[i].w->ev); }   /* under r->tl */
+static void wt_begin(Rm *r,Wt *w){
+    w->ev=CreateEventW(NULL,FALSE,FALSE,NULL); w->head=w->tail=0;
+    EnterCriticalSection(&r->tl); w->gen=r->gen; LeaveCriticalSection(&r->tl);
+    TlsSetValue(tls_wt,w);
+}
+static void wt_end(Rm *r,Wt *w){
+    EnterCriticalSection(&r->tl);
+    for(int i=0;i<r->npend;)if(r->pend[i].w==w)r->pend[i]=r->pend[--r->npend]; else i++;   /* answers still to come are dropped */
+    LeaveCriticalSection(&r->tl);
+    for(Pkt *p=w->head,*n;p;p=n){ n=p->next; free(p->b.p); free(p); }
+    TlsSetValue(tls_wt,NULL); CloseHandle(w->ev);
+}
+/* sf_send(r, type, payload): a request of the current operation; the payload begins with its id and is consumed */
+static int sf_send(Rm *r,int type,Buf *pl){
+    Wt *w=TlsGetValue(tls_wt); int ok=w&&!pl->bad&&pl->n>=4;
+    if(ok){
+        uint32_t id=(uint32_t)pl->p[0]<<24|(uint32_t)pl->p[1]<<16|(uint32_t)pl->p[2]<<8|pl->p[3];
+        EnterCriticalSection(&r->tl);
+        ok=!r->dead&&w->gen==r->gen;
+        if(ok&&r->npend==r->cappend){
+            int c=r->cappend?r->cappend*2:64; Pend *p=realloc(r->pend,(size_t)c*sizeof *p);
+            if(p){ r->pend=p; r->cappend=c; } else ok=0;
+        }
+        if(ok){ r->pend[r->npend].id=id; r->pend[r->npend++].w=w; }
+        LeaveCriticalSection(&r->tl);
+    }
+    if(ok){
+        EnterCriticalSection(&r->wl);
+        ok=w->gen==r->gen&&r->hin&&raw_write(r,type,pl);
+        LeaveCriticalSection(&r->wl);
+        if(!ok){                                              /* the pipe is gone: nobody on this connection gets an answer */
+            EnterCriticalSection(&r->tl);
+            if(w->gen==r->gen){ r->dead=1; sf_wake_all(r); }
+            LeaveCriticalSection(&r->tl);
+        }
+    }
+    free(pl->p); memset(pl,0,sizeof *pl);
+    return ok;
+}
+/* sf_recv(r, out) -> the type of the next answer to the current operation (payload in out, to be freed) or -1 */
+static int sf_recv(Rm *r,Buf *out){
+    Wt *w=TlsGetValue(tls_wt); memset(out,0,sizeof *out);
+    if(!w)return -1;
+    for(;;){
+        EnterCriticalSection(&r->tl);
+        Pkt *p=w->head; if(p){ w->head=p->next; if(!w->head)w->tail=0; }
+        int gone=r->dead||w->gen!=r->gen;
+        LeaveCriticalSection(&r->tl);
+        if(p){ int t=p->type; *out=p->b; free(p); return t; }
+        if(gone)return -1;
+        WaitForSingleObject(w->ev,INFINITE);
+    }
+}
+static DWORD WINAPI sf_reader(void *arg){
+    Rm *r=arg; Buf b; int t;
+    while((t=raw_recv(r,&b))>=0){
+        uint32_t id=b.n>=4?(uint32_t)b.p[0]<<24|(uint32_t)b.p[1]<<16|(uint32_t)b.p[2]<<8|b.p[3]:0; int i=0;
+        Pkt *p=malloc(sizeof *p);
+        EnterCriticalSection(&r->tl);
+        while(i<r->npend&&r->pend[i].id!=id)i++;
+        if(p&&i<r->npend){
+            Wt *w=r->pend[i].w; r->pend[i]=r->pend[--r->npend];
+            p->next=0; p->type=t; p->b=b; b.p=0;
+            if(w->tail)w->tail->next=p; else w->head=p;
+            w->tail=p; p=0; SetEvent(w->ev);
+        }
+        LeaveCriticalSection(&r->tl);
+        free(p); free(b.p);                                   /* an answer nobody waits for any more */
+    }
+    EnterCriticalSection(&r->tl); r->dead=1; sf_wake_all(r); LeaveCriticalSection(&r->tl);
+    return 0;
+}
 /* a request that carries one string (path or handle) -> the reply packet with its id checked and consumed */
 static int sf_ask(Rm *r,int type,const void *s,size_t n,Buf *reply,Rd *rd){
-    Buf q={0}; uint32_t id=++r->id; b_u32(&q,id); b_str(&q,s,n);
+    Buf q={0}; uint32_t id=sf_id(r); b_u32(&q,id); b_str(&q,s,n);
     if(type==FXP_OPEN){ b_u32(&q,1); b_u32(&q,0); }                   /* read, no attributes */
     if(!sf_send(r,type,&q))return -1;
     int t=sf_recv(r,reply); if(t<0)return -1;
@@ -535,9 +632,14 @@ static void sf_attr(Rd *rd,Attr *a){
     if(fl&8){ r_u32(rd); a->mtime=r_u32(rd); a->has_time=1; }
     if(fl&0x80000000u)for(uint32_t c=r_u32(rd);c&&!rd->bad;c--){ r_str(rd,&n); r_str(rd,&n); }
 }
+/* The answer to a close is not waited for: nothing depends on it, and waiting costs a round trip for every
+   file and directory. It arrives after the operation has ended and is dropped. */
 static void sf_close_handle(Rm *r,const unsigned char *h,uint32_t hn){
-    Buf rep; Rd rd; if(sf_ask(r,FXP_CLOSE,h,hn,&rep,&rd)>=0)free(rep.p);
+    Buf q={0}; b_u32(&q,sf_id(r)); b_str(&q,h,hn); sf_send(r,FXP_CLOSE,&q);
 }
+/* A listing keeps two READDIR requests under way: a directory that fits one answer is done in two round
+   trips (open; names and "no more" together) instead of three. The answers may come in any order. Links
+   are looked at once the listing is in: a link counts as what it points to. */
 static int sf_list(Rm *r,const char *path,List *l){
     Buf rep; Rd rd; int t=sf_ask(r,FXP_OPENDIR,path,strlen(path),&rep,&rd);
     if(t<0)return LOST;
@@ -545,73 +647,120 @@ static int sf_list(Rm *r,const char *path,List *l){
     uint32_t hn; const unsigned char *hp=r_str(&rd,&hn);
     unsigned char h[256]; if(rd.bad||hn>sizeof h){ free(rep.p); return LOST; }
     memcpy(h,hp,hn); free(rep.p);
-    int res=OK;
+    int res=OK,end=0,under=0; Buf links={0};                 /* links: names, each with its ending 0 */
     for(;;){
-        t=sf_ask(r,FXP_READDIR,h,hn,&rep,&rd);
-        if(t<0)return LOST;
-        if(t!=FXP_NAME){ if(t!=FXP_STATUS||r_u32(&rd)!=FX_EOF)res=NO; free(rep.p); break; }
+        while(!end&&under<2){
+            Buf q={0}; b_u32(&q,sf_id(r)); b_str(&q,h,hn);
+            if(!sf_send(r,FXP_READDIR,&q)){ free(links.p); return LOST; }
+            under++;
+        }
+        if(!under)break;
+        t=sf_recv(r,&rep); if(t<0){ free(links.p); return LOST; }
+        under--;
+        rd.p=rep.p; rd.n=rep.n; rd.pos=0; rd.bad=0; r_u32(&rd);
+        if(t!=FXP_NAME){ if(t!=FXP_STATUS||r_u32(&rd)!=FX_EOF)res=NO; end=1; free(rep.p); continue; }
         uint32_t count=r_u32(&rd);
         for(uint32_t i=0;i<count&&!rd.bad;i++){
             uint32_t nn,ln; const unsigned char *name=r_str(&rd,&nn),*lname=r_str(&rd,&ln); Attr a; sf_attr(&rd,&a);
             if(rd.bad)break;
             int kind=a.has_perm?(int)(a.perm&0170000):ln&&lname[0]=='d'?0040000:ln&&lname[0]=='l'?0120000:0100000;
-            if(kind==0120000&&name_ok((const char*)name,(int)nn)){        /* a link counts as what it points to */
-                Buf full={0},rep2; Rd rd2; b_put(&full,path,strlen(path)); b_u8(&full,'/'); b_put(&full,name,nn);
-                int t2=full.bad?-2:sf_ask(r,FXP_STAT,full.p,full.n,&rep2,&rd2);
-                free(full.p);
-                if(t2==-1){ free(rep.p); return LOST; }
-                kind=0;
-                if(t2==FXP_ATTRS){ sf_attr(&rd2,&a); if(!rd2.bad&&a.has_perm)kind=(int)(a.perm&0170000); }
-                if(t2>=0)free(rep2.p);
-            }
+            if(kind==0120000&&name_ok((const char*)name,(int)nn)){ b_put(&links,name,nn); b_u8(&links,0); }
             if(kind==0040000||kind==0100000)l_add(l,(const char*)name,(int)nn,kind==0040000,a.size,a.has_time?unix_ft(a.mtime):0);
         }
-        if(rd.bad){ free(rep.p); return LOST; }
+        if(rd.bad){ free(rep.p); free(links.p); return LOST; }
         free(rep.p);
     }
     sf_close_handle(r,h,hn);
+    for(const char *name=(const char*)links.p;res==OK&&!links.bad&&name&&name<(const char*)links.p+links.n;name+=strlen(name)+1){
+        Buf full={0}; Attr a; b_put(&full,path,strlen(path)); b_u8(&full,'/'); b_put(&full,name,strlen(name));
+        t=full.bad?-2:sf_ask(r,FXP_STAT,full.p,full.n,&rep,&rd);
+        free(full.p);
+        if(t==-1){ free(links.p); return LOST; }
+        if(t==FXP_ATTRS){
+            sf_attr(&rd,&a);
+            int kind=!rd.bad&&a.has_perm?(int)(a.perm&0170000):0;
+            if(kind==0040000||kind==0100000)l_add(l,name,(int)strlen(name),kind==0040000,a.size,a.has_time?unix_ft(a.mtime):0);
+        }
+        if(t>=0)free(rep.p);                                  /* a link to nothing is left out */
+    }
+    free(links.p);
     return res;
 }
+/* One read request under way: which bytes it asked for. */
+typedef struct { uint32_t id, len; uint64_t off; } SfReq;
+static int sf_read_ask(Rm *r,SfReq *q,const unsigned char *h,uint32_t hn,uint64_t off,uint32_t len){
+    Buf b={0}; q->id=sf_id(r); q->off=off; q->len=len;
+    b_u32(&b,q->id); b_str(&b,h,hn); b_u64(&b,off); b_u32(&b,len);
+    return sf_send(r,FXP_READ,&b);
+}
+/* A download keeps up to WIN read requests under way and sends the next one as each answer arrives, so the
+   line is never idle for a round trip (asking for one block at a time, or for a group and then waiting for
+   all of it, caps the speed at blocks-per-round-trip). Answers are matched by their id and written at the
+   offset they were asked for: a server may answer out of order, and may return less than was asked for,
+   in which case the rest of that block is asked for again. The size of the file is asked for along with
+   the first blocks: it tells a short last block from a short read without another round trip, and keeps
+   requests from running past the end. It is a hint only (0 or no answer = unknown); the server's "no
+   more" always ends the file. A small file costs a few requests, not WIN: the window opens only once a
+   full block has come back. */
 static int sf_get(Rm *r,const char *path,HANDLE file){
-    enum { CH=32768, WIN=8 };
+    enum { CH=32768, WIN=64, START=2 };
     Buf rep; Rd rd; int t=sf_ask(r,FXP_OPEN,path,strlen(path),&rep,&rd);
     if(t<0)return LOST;
     if(t!=FXP_HANDLE){ free(rep.p); return NO; }
     uint32_t hn; const unsigned char *hp=r_str(&rd,&hn);
     unsigned char h[256]; if(rd.bad||hn>sizeof h){ free(rep.p); return LOST; }
     memcpy(h,hp,hn); free(rep.p);
-    uint64_t off=0; int end=0,res=OK,one=0;
-    while(!end&&res==OK){                              /* a window of reads is asked for at once, answered in order */
-        int k=one?1:WIN; uint32_t ids[WIN]; uint64_t next=off+(uint64_t)k*CH; int stop=0;
-        for(int i=0;i<k;i++){
-            Buf q={0}; ids[i]=++r->id; b_u32(&q,ids[i]); b_str(&q,h,hn); b_u64(&q,off+(uint64_t)i*CH); b_u32(&q,CH);
-            if(!sf_send(r,FXP_READ,&q))return LOST;
+    SfReq q[WIN]; int under=0,win=START,res=OK,sizing=1;
+    uint64_t next=0,end=UINT64_MAX;                    /* end: where the file ends, as far as is known */
+    Buf fs={0}; uint32_t fsid=sf_id(r); b_u32(&fs,fsid); b_str(&fs,h,hn);
+    if(!sf_send(r,FXP_FSTAT,&fs))return LOST;
+    for(;;){
+        while(res==OK&&under<win&&next<end){
+            if(!sf_read_ask(r,&q[under],h,hn,next,CH))return LOST;
+            under++; next+=CH;
         }
-        for(int i=0;i<k;i++){
-            t=sf_recv(r,&rep); if(t<0)return LOST;
-            rd.p=rep.p; rd.n=rep.n; rd.pos=0; rd.bad=0;
-            if(r_u32(&rd)!=ids[i]){ free(rep.p); return LOST; }
-            if(!stop){                                 /* after a short read or the end, the rest of the window is void */
-                if(t==FXP_DATA){
-                    uint32_t n; const unsigned char *p=r_str(&rd,&n); DWORD w;
-                    if(rd.bad||n>CH){ free(rep.p); return LOST; }
-                    if(!WriteFile(file,p,n,&w,NULL)||w!=n){ res=NO; stop=1; }
-                    else if(n<CH){ stop=1; one=1; next=off+(uint64_t)i*CH+n; }
-                } else { stop=1; if(t==FXP_STATUS&&r_u32(&rd)==FX_EOF)end=1; else res=NO; }
+        if(!under&&!sizing)break;
+        t=sf_recv(r,&rep); if(t<0)return LOST;
+        rd.p=rep.p; rd.n=rep.n; rd.pos=0; rd.bad=0;
+        uint32_t id=r_u32(&rd); int i=0;
+        if(sizing&&id==fsid&&!rd.bad){
+            Attr a; sizing=0;
+            if(t==FXP_ATTRS){ sf_attr(&rd,&a); if(!rd.bad&&a.has_size&&a.size&&a.size<end)end=a.size; }
+            free(rep.p); continue;
+        }
+        while(i<under&&q[i].id!=id)i++;
+        if(rd.bad||i==under){ free(rep.p); return LOST; }
+        SfReq done=q[i]; q[i]=q[--under];
+        if(t==FXP_DATA){
+            uint32_t n; const unsigned char *p=r_str(&rd,&n); DWORD w; LARGE_INTEGER at; at.QuadPart=(LONGLONG)done.off;
+            if(rd.bad||n>done.len){ free(rep.p); return LOST; }
+            if(!n){ if(done.off<end)end=done.off; }
+            else if(res==OK){
+                if(!SetFilePointerEx(file,at,NULL,FILE_BEGIN)||!WriteFile(file,p,n,&w,NULL)||w!=n)res=NO;
+                else if(n<done.len&&done.off+n<end){   /* a short read: the rest of the block */
+                    if(!sf_read_ask(r,&q[under],h,hn,done.off+n,done.len-n)){ free(rep.p); return LOST; }
+                    under++;
+                } else win=WIN;
             }
-            free(rep.p);
-        }
-        off=next;
+        } else if(t==FXP_STATUS&&r_u32(&rd)==FX_EOF){ if(done.off<end)end=done.off; }
+        else res=NO;                                   /* the answers still under way are read and dropped */
+        free(rep.p);
     }
     sf_close_handle(r,h,hn);
     return res;
 }
+/* sf_drop(r): the end of this connection; every operation under way on it fails (gen moves on) */
 static void sf_drop(Rm *r){
-    if(r->hin)CloseHandle(r->hin);
-    if(r->hout)CloseHandle(r->hout);
+    EnterCriticalSection(&r->tl); r->dead=1; r->gen++; sf_wake_all(r); r->npend=0; LeaveCriticalSection(&r->tl);
+    EnterCriticalSection(&r->wl); if(r->hin)CloseHandle(r->hin); r->hin=0; LeaveCriticalSection(&r->wl);   /* ssh ends at the end of its input */
     if(r->proc){ if(WaitForSingleObject(r->proc,1500)!=WAIT_OBJECT_0)TerminateProcess(r->proc,1); CloseHandle(r->proc); }
+    if(r->reader){
+        if(WaitForSingleObject(r->reader,2000)!=WAIT_OBJECT_0){ CancelIoEx(r->hout,NULL); WaitForSingleObject(r->reader,INFINITE); }   /* a child of ssh may hold the pipe */
+        CloseHandle(r->reader);
+    }
+    if(r->hout)CloseHandle(r->hout);
     if(r->herr)CloseHandle(r->herr);
-    r->hin=r->hout=r->proc=r->herr=0;
+    r->hout=r->proc=r->herr=r->reader=0;
 }
 /* the last line ssh wrote before it gave up */
 static void sf_why(Rm *r,wchar_t *out,int cap){
@@ -682,15 +831,20 @@ static int sftp_connect(Rm *r){
     if(env.p)SecureZeroMemory(env.p,env.n);
     free(env.p);
     if(!ok){ err(L"OpenSSH 클라이언트(ssh.exe)를 실행하지 못했습니다."); sf_drop(r); return 0; }
-    Buf q={0},rep; b_u32(&q,3);
-    if(!sf_send(r,FXP_INIT,&q)||sf_recv(r,&rep)!=FXP_VERSION){
+    Buf q={0},rep={0}; b_u32(&q,3);
+    int hello=raw_write(r,FXP_INIT,&q)&&raw_recv(r,&rep)==FXP_VERSION;
+    free(q.p);
+    if(!hello){
         WaitForSingleObject(r->proc,2000);
         sf_why(r,why,500);
         err(L"%ls 서버에 SFTP로 연결하지 못했습니다.%ls%ls",r->host,*why?L"\n\nssh: ":L"",why);
         sf_drop(r); return 0;
     }
     free(rep.p);
-    r->precise=1; r->id=0;
+    r->precise=1;
+    EnterCriticalSection(&r->tl); r->dead=0; LeaveCriticalSection(&r->tl);
+    r->reader=CreateThread(NULL,0,sf_reader,r,0,NULL);         /* from here on the answers go to whoever asked */
+    if(!r->reader){ err(L"SFTP 연결을 준비하지 못했습니다."); sf_drop(r); return 0; }
     return 1;
 }
 /* the absolute form of a path on the server ("" = where the session starts) -> malloc'ed UTF-8 or 0 */
@@ -703,6 +857,190 @@ static char *sf_realpath(Rm *r,const char *path){
         if(!rd.bad&&n<2000&&(out=malloc(n+1))){ memcpy(out,p,n); out[n]=0; }
     }
     free(rep.p); return out;
+}
+
+/* ------------------------------------------------------------------------------------------ one operation on one connection */
+static int connect_now(Rm *r){ return r->kind==K_FTPS?ftps_connect(r):sftp_connect(r); }
+static void l_clear(List *l){ for(size_t i=0;i<l->n;i++)free(l->e[i].name); l->n=0; }
+/* a reconnect of a shared SFTP connection: only the first of the operations that lost it reconnects */
+static int sf_revive(Rm *r,uint32_t gen){
+    EnterCriticalSection(&r->cs);
+    int ok=r->gen!=gen||connect_now(r);
+    LeaveCriticalSection(&r->cs);
+    return ok;
+}
+static int stopping(Rm *c){ return c->stop&&*c->stop; }
+/* chan_list / chan_get: the operation, once more after a reconnect when the connection was lost (a server
+   closes one that sat idle). An FTPS connection carries one operation at a time (c->cs) and is made on
+   first use; an SFTP connection carries several. */
+static int chan_list(Rm *c,const char *path,List *l){
+    int res=LOST;
+    for(int pass=0;pass<2&&!stopping(c);pass++){
+        if(c->kind==K_FTPS){
+            EnterCriticalSection(&c->cs);
+            if(c->ctl.s!=INVALID_SOCKET||connect_now(c)){ res=ftps_list(c,path,l); if(res==LOST)ftps_drop(c); }
+            else { res=LOST; pass=1; }
+            LeaveCriticalSection(&c->cs);
+        } else {
+            Wt w; wt_begin(c,&w); res=sf_list(c,*path?path:"/",l); wt_end(c,&w);
+            if(res==LOST&&(pass||stopping(c)||!sf_revive(c,w.gen)))pass=1;
+        }
+        if(res!=LOST)break;
+        l_clear(l);
+    }
+    if(res!=OK)l_clear(l);
+    return res;
+}
+static int chan_get(Rm *c,const char *path,const wchar_t *local){
+    int res=LOST;
+    for(int pass=0;pass<2&&!stopping(c);pass++){
+        HANDLE f=CreateFileW(local,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
+        if(f==INVALID_HANDLE_VALUE){ res=NO; break; }
+        if(c->kind==K_FTPS){
+            EnterCriticalSection(&c->cs);
+            if(c->ctl.s!=INVALID_SOCKET||connect_now(c)){ res=ftps_get(c,path,f); if(res==LOST)ftps_drop(c); }
+            else { res=LOST; pass=1; }
+            LeaveCriticalSection(&c->cs);
+        } else {
+            Wt w; wt_begin(c,&w); res=sf_get(c,path,f); wt_end(c,&w);
+            if(res==LOST&&(pass||stopping(c)||!sf_revive(c,w.gen)))pass=1;
+        }
+        CloseHandle(f);
+        if(res!=LOST)break;
+    }
+    if(res!=OK)DeleteFileW(local);                          /* never half a file */
+    return res;
+}
+
+/* ------------------------------------------------------------------------------------------ fetching ahead
+   The scan asks for one directory, then one file, at a time, and each costs round trips. A few workers
+   fetch ahead of it: the subdirectories of every directory the scan has listed, and the files the scan
+   is about to compare by content (rm_want). What they fetched waits until the scan asks for it; what the
+   scan asks for first, it fetches itself. A worker that fails changes nothing: the scan then does that
+   piece the ordinary way, so fetching ahead can make a comparison faster but not different.
+   SFTP workers share the one connection (no further logins); FTPS workers each open their own, and a
+   server that refuses another connection simply leaves fewer workers. */
+enum { J_LIST=1, J_GET=2, QUEUED=0, RUNNING=1, DONE=2 };
+#define HELD_MAX (256ull<<20)       /* downloaded ahead and not yet asked for: no more than this on disk */
+#define AHEAD_FILE_MAX (64ull<<20)  /* larger files are downloaded when asked for (one at a time is fast for them) */
+#define JOBS_MAX 20000
+typedef struct Job { struct Job *next; int type,state,res; uint32_t hash; char *path; List l; wchar_t file[MAX_PATH]; uint64_t size; } Job;
+struct Pool {
+    CRITICAL_SECTION lock; CONDITION_VARIABLE work,done;
+    Job *queue,*held;               /* waiting for a worker; with a worker, or finished and not yet asked for */
+    volatile LONG stop; HANDLE th[8]; int nth,njobs; uint64_t held_bytes,seq; wchar_t dir[MAX_PATH]; Rm *owner;
+};
+static uint32_t path_hash(const char *s){ uint32_t h=2166136261u; while(*s){ h^=(unsigned char)*s++; h*=16777619u; } return h; }
+static void job_free(Job *j){ if(*j->file)DeleteFileW(j->file); l_clear(&j->l); free(j->l.e); free(j->path); free(j); }
+static Job **job_find(Job **list,int type,uint32_t h,const char *path){
+    for(;*list;list=&(*list)->next)if((*list)->hash==h&&(*list)->type==type&&!strcmp((*list)->path,path))return list;
+    return 0;
+}
+static Rm *rm_new(void){
+    Rm *r=calloc(1,sizeof *r); if(!r)return 0;
+    InitializeCriticalSection(&r->cs); InitializeCriticalSection(&r->wl); InitializeCriticalSection(&r->tl); conn_init(&r->ctl);
+    return r;
+}
+static void rm_free_conn(Rm *r){
+    if(r->kind==K_FTPS){
+        if(r->ctl.s!=INVALID_SOCKET){ const char q[]="QUIT\r\n"; conn_write(&r->ctl,q,6); }
+        ftps_drop(r);
+        if(r->hascred)FreeCredentialsHandle(&r->cred);
+    } else sf_drop(r);
+    if(r->pwonce)CloseHandle(r->pwonce);
+    SecureZeroMemory(r->pass,sizeof r->pass);
+    free(r->pend);
+    DeleteCriticalSection(&r->cs); DeleteCriticalSection(&r->wl); DeleteCriticalSection(&r->tl);
+    free(r);
+}
+static DWORD WINAPI pool_worker(void *arg){
+    Pool *p=arg; Rm *own=p->owner,*c=own;
+    TlsSetValue(tls_quiet,(void*)1);                         /* a worker reports nothing: the scan repeats what failed */
+    if(own->kind==K_FTPS){                                   /* its own connection, made when the first job comes */
+        if(!(c=rm_new()))return 0;
+        c->kind=own->kind; c->implicit=own->implicit; c->port=own->port; c->haspass=own->haspass; c->batch=1; c->stop=&p->stop;
+        wcscpy(c->host,own->host); wcscpy(c->user,own->user); wcscpy(c->pass,own->pass);
+    }
+    EnterCriticalSection(&p->lock);
+    while(!p->stop){
+        Job **pj=&p->queue;
+        while(*pj&&(*pj)->type==J_GET&&p->held_bytes>=HELD_MAX)pj=&(*pj)->next;
+        Job *j=*pj;
+        if(!j){ SleepConditionVariableCS(&p->work,&p->lock,INFINITE); continue; }
+        *pj=j->next; j->next=p->held; p->held=j; j->state=RUNNING;
+        if(j->type==J_GET)swprintf(j->file,MAX_PATH,L"%ls\\%llX",p->dir,(unsigned long long)++p->seq);
+        LeaveCriticalSection(&p->lock);
+        int res=j->type==J_LIST?chan_list(c,j->path,&j->l):chan_get(c,j->path,j->file);
+        EnterCriticalSection(&p->lock);
+        j->res=res; j->state=DONE;
+        if(j->type==J_GET&&res==OK)p->held_bytes+=j->size;
+        WakeAllConditionVariable(&p->done);
+        if(res==LOST&&c!=own)break;                          /* no connection to be had for this worker */
+    }
+    LeaveCriticalSection(&p->lock);
+    if(c!=own)rm_free_conn(c);
+    return 0;
+}
+/* pool_claim -> the finished job for this path (the caller frees it), or 0: fetch it yourself. A job that
+   no worker has started is taken off the queue; one that a worker is on is waited for. */
+static Job *pool_claim(Pool *p,int type,const char *path){
+    uint32_t h=path_hash(path); Job *j=0;
+    EnterCriticalSection(&p->lock);
+    Job **pj=job_find(&p->queue,type,h,path);
+    if(pj){ j=*pj; *pj=j->next; p->njobs--; job_free(j); j=0; }
+    else for(;;){
+        pj=job_find(&p->held,type,h,path);
+        if(!pj)break;
+        if((*pj)->state==DONE){
+            j=*pj; *pj=j->next; p->njobs--;
+            if(type==J_GET&&j->res==OK){ p->held_bytes-=j->size; WakeAllConditionVariable(&p->work); }
+            break;
+        }
+        SleepConditionVariableCS(&p->done,&p->lock,INFINITE);
+    }
+    LeaveCriticalSection(&p->lock);
+    return j;
+}
+/* jobs for the workers, ahead of what is already queued and in the order given */
+static void pool_add(Pool *p,int type,char **paths,const uint64_t *sizes,size_t n){
+    Job *head=0,**tail=&head;
+    EnterCriticalSection(&p->lock);
+    for(size_t i=0;i<n;i++){
+        uint32_t h=path_hash(paths[i]); Job *j;
+        if(p->njobs>=JOBS_MAX||job_find(&p->queue,type,h,paths[i])||job_find(&p->held,type,h,paths[i])||job_find(&head,type,h,paths[i])||!(j=calloc(1,sizeof *j))){ free(paths[i]); continue; }
+        j->type=type; j->hash=h; j->path=paths[i]; j->size=sizes?sizes[i]:0; p->njobs++;
+        *tail=j; tail=&j->next;
+    }
+    if(head){ *tail=p->queue; p->queue=head; WakeAllConditionVariable(&p->work); }
+    LeaveCriticalSection(&p->lock);
+}
+static char *child_path(const char *dir,const wchar_t *name){
+    char *n=to_utf8(name); size_t a=strlen(dir),b=n?strlen(n):0; char *s=n?malloc(a+b+2):0;
+    if(s){ memcpy(s,dir,a); s[a]='/'; memcpy(s+a+1,n,b+1); }
+    free(n); return s;
+}
+static void pool_start(Rm *r){
+    UINT want=GetPrivateProfileIntW(L"Remote",L"Connections",4,g_ini);
+    if(want<1||want>8)want=4;
+    if(want<2)return;                                        /* 1: everything in turn, on the one connection */
+    Pool *p=calloc(1,sizeof *p); wchar_t tmp[MAX_PATH];
+    if(!p||!GetTempPathW(MAX_PATH-60,tmp)){ free(p); return; }
+    wcscat(tmp,L"BeCompareAsm"); CreateDirectoryW(tmp,NULL);          /* <pid>_...: removed with the other temporary folders */
+    swprintf(p->dir,MAX_PATH,L"%ls\\%lX_rm%llX",tmp,GetCurrentProcessId(),(unsigned long long)(uintptr_t)r);
+    CreateDirectoryW(p->dir,NULL);
+    InitializeCriticalSection(&p->lock); InitializeConditionVariable(&p->work); InitializeConditionVariable(&p->done);
+    p->owner=r; r->pool=p; r->stop=&p->stop;
+    for(UINT i=0;i+1<want;i++){ HANDLE t=CreateThread(NULL,0,pool_worker,p,0,NULL); if(t)p->th[p->nth++]=t; }
+}
+static void pool_stop(Rm *r){
+    Pool *p=r->pool; if(!p)return;
+    EnterCriticalSection(&p->lock); p->stop=1; WakeAllConditionVariable(&p->work); WakeAllConditionVariable(&p->done); LeaveCriticalSection(&p->lock);
+    if(r->kind==K_SFTP)sf_drop(r);                           /* ends what the workers have under way on the shared connection */
+    for(int i=0;i<p->nth;i++){ WaitForSingleObject(p->th[i],INFINITE); CloseHandle(p->th[i]); }
+    for(Job *j=p->queue,*n;j;j=n){ n=j->next; job_free(j); }
+    for(Job *j=p->held,*n;j;j=n){ n=j->next; job_free(j); }
+    RemoveDirectoryW(p->dir);
+    DeleteCriticalSection(&p->lock); free(p); r->pool=0; r->stop=0;
 }
 
 /* ------------------------------------------------------------------------------------------ the interface */
@@ -718,16 +1056,16 @@ static int part(wchar_t *out,const wchar_t *s,const wchar_t *e){
     size_t n=(size_t)(e-s); if(n>=260)return 0;
     memcpy(out,s,n*sizeof *s); out[n]=0; return 1;
 }
-static int connect_now(Rm *r){ return r->kind==K_FTPS?ftps_connect(r):sftp_connect(r); }
 void rm_close(void *h);
 void *rm_list(void *h,const wchar_t *path,uint64_t *count);
 void rm_list_free(void *list,uint64_t count);
 /* rm_open(url, base) -> a connection or 0 (rm_error says why); base (wchar[520]) receives the remote directory */
 void *rm_open(const wchar_t *url,wchar_t *base){
     static int wsa;
-    Rm *r=calloc(1,sizeof *r); if(!r)return 0;
+    if(tls_wt==TLS_OUT_OF_INDEXES){ tls_wt=TlsAlloc(); tls_quiet=TlsAlloc(); }
+    Rm *r=rm_new(); if(!r)return 0;
     const wchar_t *s=scheme_of(url,&r->kind,&r->implicit,&r->port);
-    InitializeCriticalSection(&r->cs); conn_init(&r->ctl); r->batch=(g_batch&4)!=0;
+    r->batch=(g_batch&4)!=0;
     *base=0;
     if(!s)goto bad;
     const wchar_t *end=s; while(*end&&*end!=L'/')end++;
@@ -764,9 +1102,10 @@ void *rm_open(const wchar_t *url,wchar_t *base){
     if(!connect_now(r)){ rm_close(r); *base=0; return 0; }
     if(r->kind==K_SFTP){                                   /* no path: the home directory; "/": the root as "" */
         if(!*base){
-            char *home=sf_realpath(r,""); wchar_t *w=home?from_utf8(home,(int)strlen(home)):0;
-            if(w&&wcslen(w)<520)wcscpy(base,w);
-            free(w); free(home);
+            Wt w; wt_begin(r,&w); char *home=sf_realpath(r,""); wt_end(r,&w);
+            wchar_t *wide=home?from_utf8(home,(int)strlen(home)):0;
+            if(wide&&wcslen(wide)<520)wcscpy(base,wide);
+            free(wide); free(home);
         }
         if(base[0]==L'/'&&!base[1])base[0]=0;
     }
@@ -775,6 +1114,7 @@ void *rm_open(const wchar_t *url,wchar_t *base){
         err(L"%ls 서버에 연결했지만 폴더 %ls 을(를) 열 수 없습니다. 경로와 권한을 확인하세요.",r->host,*base?base:L"/");
         rm_close(r); *base=0; return 0;
     }
+    pool_start(r);
     return r;
 bad:
     err(L"원격 주소를 읽을 수 없습니다. ftpes://사용자:암호@서버:포트/경로, ftps://…, sftp://사용자@서버/경로 형식으로 적으세요.");
@@ -782,15 +1122,8 @@ bad:
 }
 void rm_close(void *h){
     Rm *r=h; if(!r)return;
-    if(r->kind==K_FTPS){
-        if(r->ctl.s!=INVALID_SOCKET){ const char q[]="QUIT\r\n"; conn_write(&r->ctl,q,6); }
-        ftps_drop(r);
-        if(r->hascred)FreeCredentialsHandle(&r->cred);
-    } else sf_drop(r);
-    if(r->pwonce)CloseHandle(r->pwonce);
-    SecureZeroMemory(r->pass,sizeof r->pass);
-    DeleteCriticalSection(&r->cs);
-    free(r);
+    pool_stop(r);
+    rm_free_conn(r);
 }
 /* rm_precise(h) -> 1 when the listing carries times to the second */
 int rm_precise(void *h){ return ((Rm*)h)->precise; }
@@ -804,19 +1137,19 @@ static char *remote_path(const wchar_t *path){
 void *rm_list(void *h,const wchar_t *path,uint64_t *count){
     Rm *r=h; List l={0}; char *p=remote_path(path); int res=NO;
     *count=(uint64_t)-1; if(!p)return 0;
-    EnterCriticalSection(&r->cs);
-    for(int pass=0;pass<2;pass++){
-        res=r->kind==K_FTPS?ftps_list(r,p,&l):sf_list(r,*p?p:"/",&l);
-        if(res!=LOST)break;
-        for(size_t i=0;i<l.n;i++)free(l.e[i].name);         /* an idle connection the server closed: once more */
-        l.n=0;
-        if(pass||!connect_now(r))break;
-    }
-    LeaveCriticalSection(&r->cs);
-    free(p);
+    Job *j=r->pool?pool_claim(r->pool,J_LIST,p):0;
+    if(j&&j->res==OK){ l=j->l; memset(&j->l,0,sizeof j->l); res=OK; }      /* a worker had it ready */
+    if(j)job_free(j);
+    if(res!=OK)res=chan_list(r,p,&l);
     rm_err_set=0;
-    if(res!=OK){ for(size_t i=0;i<l.n;i++)free(l.e[i].name); l.n=0; }
-    else *count=l.n;
+    if(res==OK&&r->pool&&l.n){                              /* the scan goes into these next */
+        char **sub=malloc(l.n*sizeof *sub); size_t ns=0;
+        for(size_t i=0;sub&&i<l.n;i++)if((l.e[i].attr&FILE_ATTRIBUTE_DIRECTORY)&&(sub[ns]=child_path(p,l.e[i].name)))ns++;
+        if(sub)pool_add(r->pool,J_LIST,sub,NULL,ns);
+        free(sub);
+    }
+    free(p);
+    if(res==OK)*count=l.n;
     if(!l.n){ free(l.e); return 0; }
     return l.e;
 }
@@ -825,22 +1158,35 @@ void rm_list_free(void *list,uint64_t count){
     for(uint64_t i=0;i<count;i++)free(e[i].name);
     free(e);
 }
+/* rm_want(h, directory, its entries, n, the entries of the other side, m): the scan is about to compare
+   the files of this directory by content. Both lists are in name order. A file is downloaded for that
+   comparison when the other side has a file of the same name and size, so those are fetched ahead. */
+void rm_want(void *h,const wchar_t *dir,const RmEnt *mine,uint64_t n,const RmEnt *other,uint64_t m){
+    Rm *r=h; char *d;
+    if(!r->pool||!n||!m||!(d=remote_path(dir)))return;
+    char **paths=malloc(n*sizeof *paths); uint64_t *sizes=malloc(n*sizeof *sizes); size_t k=0;
+    for(uint64_t i=0,j=0;paths&&sizes&&i<n&&j<m;){
+        int c=_wcsicmp(mine[i].name,other[j].name);
+        if(c<0)i++; else if(c>0)j++;
+        else {
+            if(!((mine[i].attr|other[j].attr)&FILE_ATTRIBUTE_DIRECTORY)&&mine[i].size==other[j].size&&mine[i].size<=AHEAD_FILE_MAX
+               &&(paths[k]=child_path(d,mine[i].name)))sizes[k++]=mine[i].size;
+            i++; j++;
+        }
+    }
+    if(paths&&sizes&&k)pool_add(r->pool,J_GET,paths,sizes,k);
+    free(paths); free(sizes); free(d);
+}
 /* rm_get(h, remote file, local path) -> 1 when the whole file arrived */
 int rm_get(void *h,const wchar_t *path,const wchar_t *local){
     Rm *r=h; char *p=remote_path(path); int res=NO;
     if(!p)return 0;
-    EnterCriticalSection(&r->cs);
-    for(int pass=0;pass<2;pass++){
-        HANDLE f=CreateFileW(local,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
-        if(f==INVALID_HANDLE_VALUE){ res=NO; break; }
-        res=r->kind==K_FTPS?ftps_get(r,p,f):sf_get(r,p,f);
-        CloseHandle(f);
-        if(res!=LOST||pass||!connect_now(r))break;
-    }
-    LeaveCriticalSection(&r->cs);
+    Job *j=r->pool?pool_claim(r->pool,J_GET,p):0;
+    if(j&&j->res==OK&&MoveFileExW(j->file,local,MOVEFILE_REPLACE_EXISTING|MOVEFILE_COPY_ALLOWED)){ *j->file=0; res=OK; }   /* a worker had it ready */
+    if(j)job_free(j);
+    if(res!=OK)res=chan_get(r,p,local);
     free(p);
     rm_err_set=0;
-    if(res!=OK)DeleteFileW(local);                          /* never half a file */
     return res==OK;
 }
 

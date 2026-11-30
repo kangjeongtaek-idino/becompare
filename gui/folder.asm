@@ -23,7 +23,7 @@ extern th_type, th_diff
 extern InternetOpenW, InternetConnectW, FtpFindFirstFileW, InternetFindNextFileW, InternetCloseHandle, FtpGetFileW
 extern vt_enum, vt_free, zip_open, snap_open, zip_extract, crc32_update, GetTempPathW
 extern vt_safe_name
-extern rm_is_url, rm_open, rm_close, rm_list, rm_list_free, rm_get, rm_precise, rm_error
+extern rm_is_url, rm_open, rm_close, rm_list, rm_list_free, rm_get, rm_precise, rm_error, rm_want
 extern g_hinst, g_font, g_dark, th_bg, th_fg, th_panel, th_diff, th_lonly, th_ronly, th_type, th_same
 extern th_panelbrush, th_bgbrush
 extern mk, reg_class, scl, set_status, msgbox, browse_save
@@ -832,6 +832,12 @@ scan_dir:
     invoke enum_dir, r12, 0, r13, &rsp+L_VA
     invoke enum_dir, r12, 1, r13, &rsp+L_VB
     invoke pair_names, r12, r13, &rsp+L_VA, &rsp+L_VB
+    test dword [r12+F_OPT], 0x24     ; content or CRC: the files of a remote side are downloaded to compare them
+    jz .nowant
+    cmp qword [r12+F_RMF], 0
+    je .nowant
+    invoke ftp_want, r12, r13, &rsp+L_VA, &rsp+L_VB
+.nowant:
     xor ebx, ebx
     xor ebp, ebp
 .loop:

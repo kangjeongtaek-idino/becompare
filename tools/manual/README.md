@@ -8,7 +8,8 @@
 - `shot.ps1`, `tree.ps1`: 창 캡처, 컨트롤 트리 출력.
 - `clean_ini.ps1`: 설정 파일의 시험용 항목 정리.
 - `mk_docs.py`, `mk_media.py`, `mk_xlsx.py`: 시험용 문서·미디어·XLSX 파일 생성기.
-- `mini_ftpd.py`: FTP 폴더 비교를 시험하는 작은 FTP 서버. `--tls explicit|implicit 인증서`로 FTPS 서버가 됩니다(회귀 검사 `tools/test_remote.py`도 이것을 씁니다).
+- `mini_ftpd.py`: FTP 폴더 비교를 시험하는 작은 FTP 서버. `--tls explicit|implicit 인증서`로 FTPS 서버가 됩니다(회귀 검사 `tools/test_remote.py`도 이것을 씁니다). `--delay 밀리초`는 명령마다 응답을 늦추고, `--max-conn N`은 동시 연결 수를 제한합니다.
+- `mini_sftpd.py`: 표준 입출력으로 SFTP 패킷만 주고받는 읽기 전용 서버(SSH 없음). `BC_SFTP_SERVER`로 ssh 자리에 넣어 씁니다. `--delay 밀리초`로 왕복 지연을, `--short` / `--shuffle`로 짧은 읽기와 순서가 바뀐 응답을, `--die-once 파일 N`으로 중간에 끊기는 연결을 흉내 냅니다. 속도 측정은 `test_remote.exe time 주소 설정파일 파일`(파일 하나)과 `test_remote.exe walk 주소 설정파일 로컬폴더 0|1`(트리 전체, 1이면 파일도 내려받음).
 - `test_cert.pem`: 그 서버가 쓰는 자체 서명 인증서와 개인 키(localhost, 시험 전용). 실제 서버에 쓰지 마세요.
 
 주의할 점:
