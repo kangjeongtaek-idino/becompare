@@ -8,7 +8,8 @@
 - `shot.ps1`, `tree.ps1`: 창 캡처, 컨트롤 트리 출력.
 - `clean_ini.ps1`: 설정 파일의 시험용 항목 정리.
 - `mk_docs.py`, `mk_media.py`, `mk_xlsx.py`: 시험용 문서·미디어·XLSX 파일 생성기.
-- `mini_ftpd.py`: FTP 폴더 비교를 시험하는 작은 FTP 서버.
+- `mini_ftpd.py`: FTP 폴더 비교를 시험하는 작은 FTP 서버. `--tls explicit|implicit 인증서`로 FTPS 서버가 됩니다(회귀 검사 `tools/test_remote.py`도 이것을 씁니다).
+- `test_cert.pem`: 그 서버가 쓰는 자체 서명 인증서와 개인 키(localhost, 시험 전용). 실제 서버에 쓰지 마세요.
 
 주의할 점:
 

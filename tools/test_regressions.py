@@ -21,7 +21,7 @@ def _mods():
 
 
 MODS = _mods()
-LIBS = ["-l"+s for s in "user32 gdi32 comctl32 comdlg32 shell32 ole32 oleaut32 dwmapi wininet gdiplus uxtheme shlwapi version advapi32 normaliz".split()]
+LIBS = ["-l"+s for s in "user32 gdi32 comctl32 comdlg32 shell32 ole32 oleaut32 dwmapi wininet gdiplus uxtheme shlwapi version advapi32 normaliz ws2_32 secur32 crypt32".split()]
 LOG = []
 def run(args, cwd=ROOT, timeout=30, expected=0, env=None):
     r = subprocess.run([str(a) for a in args], cwd=cwd, timeout=timeout, capture_output=True, text=True, errors="replace", env=env, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -37,6 +37,8 @@ run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/help.c","-o",OUT/"h
 MODS.append("help")
 run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/recover.c","-o",OUT/"recover.obj"])
 MODS.append("recover")
+run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/remote.c","-o",OUT/"remote.obj"])
+MODS.append("remote")
 run(["windres","res/app.rc","-O","coff","-o",OUT/"app.res.o"],ROOT/"gui")
 run(["gcc","-mwindows",*[OUT/(m+".obj") for m in MODS],OUT/"app.res.o","-o",OUT/"bcgui.exe",*LIBS])
 r=run(["python","tools/hazard.py"])
@@ -45,6 +47,7 @@ run(["gcc",ROOT/"tools/test_safe_save.c",OUT/"engine.obj",OUT/"textlib.obj",OUT/
 run(["gcc","-municode",ROOT/"tools/test_archives.c",*[OUT/(m+".obj") for m in ["engine","textlib","mem","concurrency","vtab","inflate"]],"-Wl,--wrap=WriteFile","-Wl,--wrap=FlushFileBuffers","-luser32","-lshell32","-o",OUT/"test_archives.exe"])
 run(["gcc","-municode","-Wall","-Wextra",ROOT/"tools/test_recover.c",*[OUT/(m+".obj") for m in ["recover","engine","textlib","mem","concurrency"]],"-luser32","-lgdi32","-lshell32","-ldwmapi","-o",OUT/"test_recover.exe"])
 run(["objcopy","--globalize-symbol=rules_apply",OUT/"textlib.obj",OUT/"textlib.rules.obj"])
+run(["gcc","-municode","-Wall","-Wextra",ROOT/"tools/test_remote.c",OUT/"remote.obj","-lws2_32","-lsecur32","-lcrypt32","-luser32","-lgdi32","-lshell32","-o",OUT/"test_remote.exe"])
 run(["gcc","-Wall","-Wextra",ROOT/"tools/test_rules.c",OUT/"textlib.rules.obj",*[OUT/(m+".obj") for m in ["engine","mem","concurrency"]],"-luser32","-lshell32","-o",OUT/"test_rules.exe"])
 defs={}
 for name in ["inc/app.inc","text.asm","edit_ui.inc","hex.asm","merge.asm","folder.asm","fmerge.asm"]:
@@ -78,6 +81,8 @@ recover_dir=fixtures/"recover";recover_dir.mkdir()
 r=run([OUT/"test_recover.exe"],recover_dir,timeout=60,env=ui_env)
 (fixtures/"test_recover.log").write_text(r.stdout,encoding="utf-8")
 recover_checks=int(re.search(r"(\d+) checks, 0 failures",r.stdout).group(1))
+from test_remote import remote_checks
+remote_count,sftp_ran=remote_checks(OUT/"test_remote.exe",OUT/"bcgui.exe",fixtures/"remote",ui_env)
 from test_archives import archive_checks
 archive_count=archive_checks(OUT/"test_archives.exe",fixtures/"archives",ui_env)
 concurrency_dir=fixtures/"concurrency";concurrency_dir.mkdir()
@@ -262,4 +267,4 @@ print("PASS export file contents")
 assert (rec/"0.dat").read_text()=="kept" and len(list(rec.parent.iterdir()))==1, "an unattended run must leave crash recovery snapshots alone"
 print("PASS unattended runs neither offer nor remove a crash recovery snapshot")
 (fixtures/"cli-results.json").write_text(json.dumps(LOG,indent=2),encoding="utf-8")
-print("All regression checks passed:",unit_checks["test_safe_save"],"save +",unit_checks["test_view_state"],"state/worker +",unit_checks["test_rules"],"substitution rule +",concurrency_checks,"concurrency +",recover_checks,"recovery +",ui_checks,"UI +",archive_count,"archive +",len(LOG),"CLI cases + 1 temporary-folder check")
+print("All regression checks passed:",unit_checks["test_safe_save"],"save +",unit_checks["test_view_state"],"state/worker +",unit_checks["test_rules"],"substitution rule +",concurrency_checks,"concurrency +",recover_checks,"recovery +",remote_count,"remote (FTPS"+(", SFTP" if sftp_ran else "; SFTP skipped")+") +",ui_checks,"UI +",archive_count,"archive +",len(LOG),"CLI cases + 1 temporary-folder check")

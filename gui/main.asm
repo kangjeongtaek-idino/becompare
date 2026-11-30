@@ -6,7 +6,7 @@
 extern rich_key, rich_char
 extern GetModuleFileNameW, help_show, help_translate
 extern SetTimer, KillTimer, EnableWindow
-extern rc_interval_ms, rc_startup
+extern rc_interval_ms, rc_startup, rm_askpass
 extern OleInitialize, InitCommonControlsEx, LoadLibraryW, GetModuleHandleW
 extern CreateWindowExW, ShowWindow, UpdateWindow, GetMessageW, TranslateMessage, DispatchMessageW, LoadImageW
 extern DefWindowProcW, PostQuitMessage, DestroyWindow, SendMessageW, PostMessageW
@@ -244,6 +244,7 @@ WinMain:
     mov [g_hinst], rcx
     lea rax, [g_batch]
     mov [g_mem_batch], rax           ; mem.asm: no message box when the run is unattended
+    call rm_askpass                  ; started by ssh to ask a question (remote.c): answers and exits
     call script_check
     test eax, eax
     jz .noscript

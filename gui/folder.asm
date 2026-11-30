@@ -23,6 +23,7 @@ extern th_type, th_diff
 extern InternetOpenW, InternetConnectW, FtpFindFirstFileW, InternetFindNextFileW, InternetCloseHandle, FtpGetFileW
 extern vt_enum, vt_free, zip_open, snap_open, zip_extract, crc32_update, GetTempPathW
 extern vt_safe_name
+extern rm_is_url, rm_open, rm_close, rm_list, rm_list_free, rm_get, rm_precise, rm_error
 extern g_hinst, g_font, g_dark, th_bg, th_fg, th_panel, th_diff, th_lonly, th_ronly, th_type, th_same
 extern th_panelbrush, th_bgbrush
 extern mk, reg_class, scl, set_status, msgbox, browse_save
@@ -99,6 +100,7 @@ extern g_batch, g_rep_path, g_exitcode, g_hframe, g_snap_path
 %define F_INET    3008
 %define F_FTPC    3016
 %define F_FTPP    3032
+%define F_RMF     5112              ; bit per side: the remote side belongs to remote.c (FTPS / SFTP), not WinInet
 %define F_FMIN    5120
 %define F_FMAX    5128
 %define F_FCUT    5136
@@ -689,15 +691,9 @@ cmp_files:
     jns .abs
     neg rax
 .abs:
-    mov rcx, MTIME_TOL
-    cmp qword [r12+F_KIND], 2
-    je .ftpt
-    cmp qword [r12+F_KIND+8], 2
-    jne .tl
-.ftpt:
-    mov rcx, 900000000               ; FTP listings only have minute resolution: 90 s
-.tl:
-    cmp rax, rcx
+    mov rsi, rax
+    invoke mt_tol, r12
+    cmp rsi, rax
     ja .diff
     jmp .attrs
 .sizediff:

@@ -27,6 +27,9 @@ $objs += '..\build\help.obj'
 gcc -std=c11 -O2 -Wall -Wextra -c recover.c -o ..\build\recover.obj
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $objs += '..\build\recover.obj'
-gcc -mwindows @objs -o ..\bcgui.exe -luser32 -lgdi32 -lcomctl32 -lcomdlg32 -lshell32 -lole32 -loleaut32 -ldwmapi -lwininet -lgdiplus -luxtheme -lshlwapi -lversion -ladvapi32 -lnormaliz
+gcc -std=c11 -O2 -Wall -Wextra -c remote.c -o ..\build\remote.obj
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$objs += '..\build\remote.obj'
+gcc -mwindows @objs -o ..\bcgui.exe -luser32 -lgdi32 -lcomctl32 -lcomdlg32 -lshell32 -lole32 -loleaut32 -ldwmapi -lwininet -lgdiplus -luxtheme -lshlwapi -lversion -ladvapi32 -lnormaliz -lws2_32 -lsecur32 -lcrypt32
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Write-Host 'built bcgui.exe'
