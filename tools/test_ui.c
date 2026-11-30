@@ -1362,6 +1362,16 @@ static void recoverChecks(void){
   rcIni(dir,L"0",L"Path",t);
   check(found&&rcData(dir,0,"#123456789abcdef",16)&&!wcscmp(t,rcH)&&rcFile(rcH,"0123456789abcdef"),"the modified bytes of a hex pane are kept");
   *(uint64_t*)(hx+112)=0;rcTick();check(rcOwn(NULL)==before,"and dropped once the pane is not modified");(void)v;}
+ /* ---- bytes whose file is gone cannot be shown as a hex compare: the user is asked whether to write them to a
+    new file; declined, nothing opens and the snapshot stays */
+ {wchar_t missing[400];GetFullPathNameW(L"rc_missing.bin",400,missing,NULL);rcFake(L"FFFFFFF0_9",missing,"BYTES",1);
+  PostMessageW(frame,WM_APP+900,0,0);dlg=rcDialog();int row=dlg?rcRowNamed(dlg,L"rc_missing.bin"):-1;
+  check(dlg&&row>=0,"bytes of a file that is gone are offered too");
+  if(dlg){for(int i=0;i<rcRows(dlg);i++)rcTick1(dlg,i,i==row);
+   uint64_t before=g_nsess;int kept=rcFolders(L"_c",NULL);expectBoxes=1;shownBoxes=0;boxAnswer=IDNO;PostMessageW(dlg,WM_COMMAND,1,0);
+   rcGone_(dlg);for(int i=0;i<100&&!shownBoxes;i++)Sleep(20);Sleep(100);
+   check(shownBoxes==1&&wcsstr(lastBox,L"새 파일로 저장")&&g_nsess==before&&rcFolders(L"_c",NULL)==kept,"declining to save them opens nothing and keeps the snapshot");
+   expectBoxes=0;boxAnswer=0;}}
  /* ---- an ordinary exit leaves nothing behind (checked by main); unsaved tabs are closed without saving */
  expectBoxes=1;boxAnswer=IDNO;
  PostMessageW(frame,WM_CLOSE,0,0);
@@ -1564,7 +1574,7 @@ int main(int argc,char**argv){
  bc_winmain(GetModuleHandleW(NULL));
  check(WaitForSingleObject(w,5000)==WAIT_OBJECT_0,"application closed normally");
  check(boxes==0,"no message box appeared");
- if(recoverMode)check(rcOwn(NULL)==0&&rcFolders(L"_c",NULL)==2&&rcFolders(L"_",NULL)==2,"an ordinary exit drops the snapshots of its own panes; what was recovered but never saved stays for the next start");
+ if(recoverMode)check(rcOwn(NULL)==0&&rcFolders(L"_c",NULL)==3&&rcFolders(L"_",NULL)==3,"an ordinary exit drops the snapshots of its own panes; what was recovered but never saved stays for the next start");
  check(GetFileAttributesW(ownTemp)==INVALID_FILE_ATTRIBUTES,"temporary folder of this process is removed on exit");
  printf("%d checks, %d failures\n",checks,failed);fflush(stdout);
  ExitProcess(failed?1:0);

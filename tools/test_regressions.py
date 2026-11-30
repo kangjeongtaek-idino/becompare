@@ -43,7 +43,7 @@ r=run(["python","tools/hazard.py"])
 assert "hazards: 0" in r.stdout
 run(["gcc",ROOT/"tools/test_safe_save.c",OUT/"engine.obj",OUT/"textlib.obj",OUT/"mem.obj",OUT/"concurrency.obj",*["-Wl,--wrap="+x for x in ["WriteFile","FlushFileBuffers","ReplaceFileW","ReadFile"]],"-luser32","-lshell32","-o",OUT/"test_safe_save.exe"])
 run(["gcc","-municode",ROOT/"tools/test_archives.c",*[OUT/(m+".obj") for m in ["engine","textlib","mem","concurrency","vtab","inflate"]],"-Wl,--wrap=WriteFile","-Wl,--wrap=FlushFileBuffers","-luser32","-lshell32","-o",OUT/"test_archives.exe"])
-run(["gcc","-municode","-Wall","-Wextra",ROOT/"tools/test_recover.c",*[OUT/(m+".obj") for m in ["recover","engine","textlib","mem","concurrency"]],"-luser32","-lgdi32","-lshell32","-o",OUT/"test_recover.exe"])
+run(["gcc","-municode","-Wall","-Wextra",ROOT/"tools/test_recover.c",*[OUT/(m+".obj") for m in ["recover","engine","textlib","mem","concurrency"]],"-luser32","-lgdi32","-lshell32","-ldwmapi","-o",OUT/"test_recover.exe"])
 run(["objcopy","--globalize-symbol=rules_apply",OUT/"textlib.obj",OUT/"textlib.rules.obj"])
 run(["gcc","-Wall","-Wextra",ROOT/"tools/test_rules.c",OUT/"textlib.rules.obj",*[OUT/(m+".obj") for m in ["engine","mem","concurrency"]],"-luser32","-lshell32","-o",OUT/"test_rules.exe"])
 defs={}

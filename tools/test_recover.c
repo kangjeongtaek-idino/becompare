@@ -17,6 +17,8 @@ extern void rc_discard(const RcItem*);
 extern int text_save(const wchar_t*,const wchar_t*,uint64_t,uint64_t);
 /* what the application provides */
 wchar_t g_ini[520];
+HFONT g_font;HWND g_hframe;uint64_t g_dpi,g_dark;uint32_t th_bg,th_fg,th_panel;HBRUSH th_panelbrush;
+int browse_save(HWND h,wchar_t*o){(void)h;(void)o;return 0;}
 uint64_t g_batch;
 int boxes;
 void *add_session(uint64_t t,const wchar_t*a,const wchar_t*b,const wchar_t*c){(void)t;(void)a;(void)b;(void)c;return NULL;}
