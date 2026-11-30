@@ -325,6 +325,26 @@ ftp_enum:
     invoke qsort, [r15], rax, 32, &cmp_te
     EPILOG 2896
 
+; ftp_want(fold, rel, VA, VB): the files of this directory are about to be compared by content; an FTPS / SFTP
+; side starts fetching the ones that will be downloaded (same name and size on the other side) ahead of the scan
+ftp_want:
+    PROLOG 2320
+    mov r12, rcx
+    mov r13, rdx
+    mov r14, r8
+    mov r15, r9
+    test qword [r12+F_RMF], 1
+    jz .b
+    invoke ftp_remote, r12, 0, r13, &rsp+96
+    invoke rm_want, [r12+F_FTPC], &rsp+96, [r14], [r14+8], [r15], [r15+8]
+.b:
+    test qword [r12+F_RMF], 2
+    jz .d
+    invoke ftp_remote, r12, 1, r13, &rsp+96
+    invoke rm_want, [r12+F_FTPC+8], &rsp+96, [r15], [r15+8], [r14], [r14+8]
+.d:
+    EPILOG 2320
+
 ; mt_tol(fold) -> rax: how far two modification times may be apart and still count as equal
 mt_tol:
     PROLOG 64

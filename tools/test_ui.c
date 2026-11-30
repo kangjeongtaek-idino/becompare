@@ -928,6 +928,27 @@ static void folderFixture(void){
  for(int i=0;i<5;i++){wchar_t a[300],b[300];swprintf(a,300,L"fc\\a\\%ls",same[i]);swprintf(b,300,L"fc\\b\\%ls",same[i]);fixedTime(a,10);fixedTime(b,10);}
  fixedTime(L"fc\\a\\diff.txt",5);fixedTime(L"fc\\b\\diff.txt",20);fixedTime(L"fc\\a\\sub",10);fixedTime(L"fc\\b\\sub",10);
 }
+/* Folder Compare with an SFTP left side: tools/manual/mini_sftpd.py serves fc\a in place of ssh (BC_SFTP_SERVER).
+   The same fixture as the folder mode, so the same seven rows. Comparing by content downloads the files that
+   have the same size on both sides; the scan announces them first (rm_want) and they are fetched ahead. */
+static int remoteMode;
+static void remoteChecks(void){
+ for(int i=0;i<100&&!fv;i++){fv=FindWindowExW(frame,NULL,L"BCFolder",NULL);if(!fv)Sleep(50);}
+ check(fv!=NULL,"folder compare session with an SFTP side is open");
+ if(!fv)return;
+ check(waitRows(7),"the remote side lists like the folder it serves: seven rows");
+ check(rowNamed(L"\xBCF4\xACE0\xC11C.txt")>=0&&rowNamed(L"only_left.cs")>=0&&rowNamed(L"only_right.json")>=0,"names of both sides, a Korean one among them");
+ check(!wcscmp(statusOf(L"in.md"),G_EQ)&&!wcscmp(statusOf(L"same.txt"),G_EQ)&&wcscmp(statusOf(L"diff.txt"),G_EQ),"size + time: times of the SFTP side are exact, so equal files are equal");
+ pickCrit(3);Sleep(100);waitRows(7);
+ for(int i=0;i<120&&wcscmp(statusOf(L"in.md"),G_NE);i++)Sleep(50);
+ check(!wcscmp(statusOf(L"in.md"),G_NE),"content: in.md is downloaded and differs");
+ check(!wcscmp(statusOf(L"same.txt"),G_EQ),"content: same.txt is downloaded and is the same");
+ pickCrit(4);Sleep(100);waitRows(7);
+ for(int i=0;i<120&&!checked(FID_CHK_CRC);i++)Sleep(50);
+ Sleep(600);
+ check(!wcscmp(statusOf(L"in.md"),G_NE)&&!wcscmp(statusOf(L"same.txt"),G_EQ),"CRC32: the same answers");
+ check(boxes==0,"no message box on the way");
+}
 static void folderChecks(void){
  wchar_t t[400],u[400];
  for(int i=0;i<100&&!fv;i++){fv=FindWindowExW(frame,NULL,L"BCFolder",NULL);if(!fv)Sleep(50);}
@@ -1394,6 +1415,7 @@ static DWORD WINAPI watcher(void*arg){
  if(settingsMode){tabRowChecks();preferencesChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(findMode){findChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(folderMode){folderChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
+ if(remoteMode){remoteChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(pvMode){pvChecks();tooltipChecks();SendMessageW(fv,0x8000+14,0,0);PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(mftMode){mftChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(mergeMode){mergeChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
@@ -1549,6 +1571,13 @@ int main(int argc,char**argv){
  findMode=argc>1&&!strcmp(argv[1],"find");
  folderMode=argc>1&&!strcmp(argv[1],"folder");
  if(folderMode)folderFixture();
+ remoteMode=argc>1&&!strcmp(argv[1],"folderremote");
+ if(remoteMode){                                   /* BC_UITEST_SFTPD: "python" "...\mini_sftpd.py", from the regression script */
+  wchar_t server[900],root[400],command[1400];
+  if(!GetEnvironmentVariableW(L"BC_UITEST_SFTPD",server,900)){printf("SKIP no SFTP test server given (BC_UITEST_SFTPD)\n0 checks, 0 failures\n");return 0;}
+  folderFixture();GetFullPathNameW(L"fc\\a",400,root,NULL);
+  swprintf(command,1400,L"%ls \"%ls\"",server,root);SetEnvironmentVariableW(L"BC_SFTP_SERVER",command);
+ }
  pvMode=argc>1&&!strcmp(argv[1],"folderpv");
  if(pvMode)pvFixture();
  usnMode=argc>1&&!strcmp(argv[1],"findusn");
@@ -1562,6 +1591,7 @@ int main(int argc,char**argv){
  swprintf(cmdline,1200,L"bcgui.exe %ls \"%ls\" \"%ls\"",mergeMode?L"merge":L"text",a,b);
  if(browseMode||findMode||mftMode||settingsMode||recoverMode)wcscpy(cmdline,L"bcgui.exe");
  if(pvMode){wchar_t fa[400],fb[400];GetFullPathNameW(L"fp\\a",400,fa,NULL);GetFullPathNameW(L"fp\\b",400,fb,NULL);swprintf(cmdline,1200,L"bcgui.exe folder \"%ls\" \"%ls\"",fa,fb);}
+ if(remoteMode){wchar_t fb[400];GetFullPathNameW(L"fc\\b",400,fb,NULL);swprintf(cmdline,1200,L"bcgui.exe folder \"sftp://tester@sftp.invalid/\" \"%ls\"",fb);}
  if(folderMode){wchar_t fa[400],fb[400];GetFullPathNameW(L"fc\\a",400,fa,NULL);GetFullPathNameW(L"fc\\b",400,fb,NULL);swprintf(cmdline,1200,L"bcgui.exe folder \"%ls\" \"%ls\"",fa,fb);}
  if(fmergeMode){
   wchar_t l[400],r[400],bs[400],o[400];fmergeFixture();
