@@ -29,6 +29,14 @@ extern int safe_write2(const wchar_t*,const void*,uint64_t,const void*,uint64_t)
 extern void *add_session(uint64_t type,const wchar_t*a,const wchar_t*b,const wchar_t*c);
 extern void tc_tmp(wchar_t*out,const wchar_t*format,uint64_t id);
 extern int msgbox(HWND,const wchar_t*,uint64_t);
+extern int browse_save(HWND,wchar_t*out);                 /* out: wchar[520], in: the suggested name */
+/* the look of the application (util.asm): its font, the scale of the display, the colours of the theme */
+extern HFONT g_font;
+extern HWND g_hframe;
+extern uint64_t g_dpi,g_dark;
+extern uint32_t th_bg,th_fg,th_panel;
+extern HBRUSH th_panelbrush;
+HRESULT WINAPI DwmSetWindowAttribute(HWND,DWORD,LPCVOID,DWORD);
 extern UINT WINAPI settings_read_int(const wchar_t*,const wchar_t*,INT,const wchar_t*);   /* aware of a settings transaction */
 
 enum {T_TEXT=2,T_HEX=4,T_EDIT=10};
@@ -249,18 +257,32 @@ int rc_restore(const RcItem *it){
     static unsigned serial;
     wchar_t tmp[700]; const wchar_t *name=wcsrchr(it->path,L'\\');
     name=name?name+1:it->path;
-    if(!*name)name=it->bytes?L"recovered.bin":L"recovered.txt";
-    tc_tmp(tmp,L"복구%X_",(uint64_t)(GetTickCount()+ ++serial));
-    if(wcslen(tmp)+wcslen(name)>=519)name=it->bytes?L"recovered.bin":L"recovered.txt";
-    if(wcslen(tmp)+wcslen(name)>=519)return 0;
-    wcscat(tmp,name);
-    if(!CopyFileW(it->data,tmp,FALSE))return 0;
-    SetFileAttributesW(tmp,FILE_ATTRIBUTE_NORMAL);
+    if(!*name)name=it->bytes?L"이름 없음.bin":L"이름 없음.txt";
     DWORD attrs=it->path[0]?GetFileAttributesW(it->path):INVALID_FILE_ATTRIBUTES;
     int there=attrs!=INVALID_FILE_ATTRIBUTES&&!(attrs&FILE_ATTRIBUTE_DIRECTORY);
+    if(it->bytes&&!there){
+        /* A hex view compares two files and there is none to put next to these bytes: they are written
+           to a file of the user's choice instead. Declined, the snapshot stays. */
+        wchar_t out[520];
+        if(msgbox(g_hframe,L"헥스 편집 내용의 원본 파일이 없어 비교로 열 수 없습니다.\n보관된 내용을 새 파일로 저장할까요? (아니요를 누르면 보관본은 그대로 남습니다)",MB_YESNO|MB_ICONQUESTION)!=IDYES)return 0;
+        if(wcslen(name)>=500)return 0;
+        wcscpy(out,name);
+        if(!browse_save(g_hframe,out)||!CopyFileW(it->data,out,FALSE))return 0;
+        SetFileAttributesW(out,FILE_ATTRIBUTE_NORMAL);
+        rc_discard(it);
+        return 1;
+    }
+    /* the copy that is opened: <temporary folder of this process>\복구<n>\복구본_<file name>, so that the tab
+       reads "복구본_name <-> name" and the type of the file is recognised by its name */
+    tc_tmp(tmp,L"복구%X\\",(uint64_t)(GetTickCount()+ ++serial));
+    CreateDirectoryW(tmp,NULL);
+    if(wcslen(tmp)+wcslen(name)+8>=519)name=it->bytes?L"이름 없음.bin":L"이름 없음.txt";
+    if(wcslen(tmp)+wcslen(name)+8>=519)return 0;
+    wcscat(tmp,L"복구본_"); wcscat(tmp,name);
+    if(!CopyFileW(it->data,tmp,FALSE))return 0;
+    SetFileAttributesW(tmp,FILE_ATTRIBUTE_NORMAL);
     void *sess;
     if(there)sess=add_session(it->bytes?T_HEX:T_TEXT,tmp,it->path,NULL);
-    else if(it->bytes)sess=add_session(T_HEX,tmp,NULL,NULL);
     else{
         sess=add_session(T_EDIT,tmp,NULL,NULL);
         if(sess){
@@ -284,13 +306,15 @@ static RcItem items[RC_CAP];
 static int item_count,action;
 static unsigned char picked[RC_CAP];
 
+static int sc(int v){ return g_dpi?(int)(v*(int64_t)g_dpi/96):v; }     /* as scl of util.asm: sizes follow the display scale */
 static void layout(HWND h){
     RECT r; GetClientRect(h,&r);
-    MoveWindow(GetDlgItem(h,RC_TEXT),12,10,r.right-24,36,TRUE);
-    MoveWindow(GetDlgItem(h,RC_LIST),12,50,r.right-24,r.bottom-104,TRUE);
-    MoveWindow(GetDlgItem(h,RC_RESTORE),r.right-332,r.bottom-42,100,30,TRUE);
-    MoveWindow(GetDlgItem(h,RC_DISCARD),r.right-222,r.bottom-42,100,30,TRUE);
-    MoveWindow(GetDlgItem(h,RC_LATER),r.right-112,r.bottom-42,100,30,TRUE);
+    int m=sc(14),bw=sc(104),bh=sc(30),gap=sc(8),by=r.bottom-m-bh;
+    MoveWindow(GetDlgItem(h,RC_TEXT),m,sc(12),r.right-2*m,sc(46),TRUE);
+    MoveWindow(GetDlgItem(h,RC_LIST),m,sc(64),r.right-2*m,by-sc(64)-sc(12),TRUE);
+    MoveWindow(GetDlgItem(h,RC_RESTORE),r.right-m-3*bw-2*gap,by,bw,bh,TRUE);
+    MoveWindow(GetDlgItem(h,RC_DISCARD),r.right-m-2*bw-gap,by,bw,bh,TRUE);
+    MoveWindow(GetDlgItem(h,RC_LATER),r.right-m-bw,by,bw,bh,TRUE);
 }
 static void finish(HWND h,int what){
     HWND list=GetDlgItem(h,RC_LIST); int any=0;
@@ -301,7 +325,14 @@ static void finish(HWND h,int what){
 }
 static LRESULT CALLBACK recover_proc(HWND h,UINT msg,WPARAM w,LPARAM l){
     switch(msg){
-    case WM_SIZE: layout(h); return 0;
+    case WM_SIZE: layout(h); InvalidateRect(h,NULL,TRUE); return 0;
+    case WM_ERASEBKGND:                                  /* the panel colour of the theme, light or dark */
+        if(th_panelbrush){ RECT r; GetClientRect(h,&r); FillRect((HDC)w,&r,th_panelbrush); return 1; }
+        break;
+    case WM_CTLCOLORSTATIC:
+        if(th_panelbrush){ SetTextColor((HDC)w,th_fg); SetBkColor((HDC)w,th_panel); return (LRESULT)th_panelbrush; }
+        break;
+    case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize=(POINT){sc(480),sc(260)}; return 0;
     case WM_COMMAND: if(LOWORD(w)>=RC_RESTORE&&LOWORD(w)<=RC_DISCARD){ finish(h,LOWORD(w)); return 0; } break;
     case WM_CLOSE: action=RC_LATER; return 0;
     }
@@ -309,7 +340,7 @@ static LRESULT CALLBACK recover_proc(HWND h,UINT msg,WPARAM w,LPARAM l){
 }
 static HWND child(HWND parent,const wchar_t *cls,const wchar_t *text,DWORD style,int id){
     HWND c=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,0,0,0,0,parent,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);
-    SendMessageW(c,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
+    SendMessageW(c,WM_SETFONT,(WPARAM)(g_font?g_font:(HFONT)GetStockObject(DEFAULT_GUI_FONT)),TRUE);   /* the font of the application */
     return c;
 }
 static void column(HWND list,int i,const wchar_t *title,int width){
@@ -331,14 +362,18 @@ void rc_startup(HWND frame){
     cls.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1); cls.lpszClassName=L"BCRecover";
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return;
     RECT area; if(!frame||!GetWindowRect(frame,&area))SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0);
-    int width=680,height=380;
+    int width=sc(780),height=sc(430);
     HWND h=CreateWindowExW(WS_EX_CONTROLPARENT|WS_EX_DLGMODALFRAME,L"BCRecover",L"저장하지 않은 내용 복구",WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_CLIPCHILDREN,
         area.left+(area.right-area.left-width)/2,area.top+(area.bottom-area.top-height)/2,width,height,frame,NULL,instance,NULL);
     if(!h)return;
     child(h,L"STATIC",L"이전 실행이 비정상 종료되어 저장하지 못한 내용이 남아 있습니다.\n복구하면 보관된 내용을 현재 파일과 나란히 엽니다. 파일은 바뀌지 않습니다.",0,RC_TEXT);
     HWND list=child(h,L"SysListView32",L"",WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_SHOWSELALWAYS|LVS_NOSORTHEADER,RC_LIST);
     SendMessageW(list,LVM_SETEXTENDEDLISTVIEWSTYLE,0,LVS_EX_CHECKBOXES|LVS_EX_FULLROWSELECT);
-    column(list,0,L"파일",190); column(list,1,L"폴더",310); column(list,2,L"기록 시각",130);
+    if(th_panelbrush){                                   /* list rows in the colours of the theme */
+        SendMessageW(list,LVM_SETBKCOLOR,0,th_bg); SendMessageW(list,LVM_SETTEXTBKCOLOR,0,th_bg); SendMessageW(list,LVM_SETTEXTCOLOR,0,th_fg);
+    }
+    { BOOL dark=g_dark!=0; DwmSetWindowAttribute(h,20,&dark,sizeof dark); }     /* title bar, as the frame */
+    column(list,0,L"파일",sc(210)); column(list,1,L"폴더",sc(380)); column(list,2,L"기록 시각",sc(140));
     for(int i=0;i<item_count;i++){
         wchar_t folder[520],when[40]=L""; const wchar_t *name=L"(이름 없음)";
         wcscpy(folder,items[i].path);
