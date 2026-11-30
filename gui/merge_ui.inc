@@ -535,166 +535,12 @@ mg_save:
     EPILOG 256
 
 ; ---------------------------------------------------------------- layout
-%macro PLACE 2
-    mov ecx, %2
-    call scl
-    mov ebx, eax
-    ; wrap to the next toolbar row when the control would leave the client area
-    cmp r12d, r14d
-    je %%fit
-    lea eax, [r12+rbx]
-    cmp eax, [rsp+104]
-    jbe %%fit
-    mov r12d, r14d
-    lea r13d, [r13+r15]
-    add r13d, r14d
-%%fit:
-    MVID rsi, %1, r12, r13, rbx, r15
-    lea r12d, [r12+rbx]
-    add r12d, r14d
-%endmacro
-
 ; mg_layout(hwnd, mg)
 mg_layout:
-    PROLOG 224
-    mov rsi, rcx
-    mov rdi, rdx
-    invoke GetClientRect, rsi, &rsp+96
-    mov ecx, 4
-    call scl
-    mov r14d, eax                    ; gap
-    mov ecx, 26
-    call scl
-    mov r15d, eax                    ; row height
-    mov edx, [rsp+104]
-    invoke pb_layout, rsi, rdx, r14
-    mov r13d, eax                    ; y of row 2
-    ; --- row 2: base and output paths
-    mov eax, r14d
-    lea eax, [rax*2+r14]
-    mov edx, [rsp+104]
-    sub edx, eax
-    jns .h
-    xor edx, edx
-.h:
-    shr edx, 1
-    mov [rsp+112], edx               ; half
-    mov ecx, 30
-    call scl
-    mov [rsp+116], eax               ; browse width
-    mov ecx, 96
-    call scl
-    mov [rsp+120], eax               ; label width
-    mov r12d, r14d
-    mov ebx, [rsp+120]
-    MVID rsi, ID_LBL_BASE, r12, r13, rbx, r15
-    add r12d, [rsp+120]
-    mov ebx, [rsp+112]
-    sub ebx, [rsp+120]
-    sub ebx, [rsp+116]
-    MVID rsi, ID_EDIT_C, r12, r13, rbx, r15
-    add r12d, ebx
-    mov ebx, [rsp+116]
-    MVID rsi, ID_BROWSE_C, r12, r13, rbx, r15
-    mov r12d, r14d
-    add r12d, [rsp+112]
-    add r12d, r14d                   ; x of the right cell
-    mov ebx, [rsp+120]
-    MVID rsi, ID_LBL_OUT, r12, r13, rbx, r15
-    add r12d, [rsp+120]
-    mov ebx, [rsp+112]
-    sub ebx, [rsp+120]
-    sub ebx, [rsp+116]
-    MVID rsi, ID_EDIT_O, r12, r13, rbx, r15
-    add r12d, ebx
-    mov ebx, [rsp+116]
-    MVID rsi, ID_BROWSE_O, r12, r13, rbx, r15
-    ; --- row 3: buttons
-    lea r13d, [r13+r15]
-    add r13d, r14d
-    mov r12d, r14d
-    PLACE ID_COMPARE, 96
-    PLACE ID_BTN_PREV, 40
-    PLACE ID_BTN_NEXT, 40
-    PLACE ID_BTN_USEL, 56
-    PLACE ID_BTN_USER, 56
-    PLACE ID_BTN_BOTH, 40
-    PLACE ID_BTN_UNDO, 40
-    PLACE ID_BTN_REDO, 40
-    PLACE ID_BTN_ALN, 80
-    PLACE ID_BTN_ALC, 80
-    PLACE ID_BTN_ALLL, 110
-    PLACE ID_BTN_ALLR, 120
-    PLACE ID_BTN_SIMPLE, 120
-    PLACE ID_BTN_SAVE, 40
-    PLACE ID_BTN_DOC, 90
-    PLACE ID_MG_CASE, 110
-    PLACE ID_MG_SPC, 90
-    PLACE ID_MG_TRIM, 120
-    PLACE ID_MG_SCRL, 120
-    PLACE ID_LBL_INFO, 300
-    ; --- panes
-    lea r13d, [r13+r15]
-    add r13d, r14d                   ; y4
-    mov ebp, [rsp+108]
-    sub ebp, r13d
-    jns .a
-    xor ebp, ebp
-.a:
-    mov eax, ebp
-    shl eax, 1
-    xor edx, edx
-    mov ecx, 5
-    div ecx
-    mov [rsp+124], eax               ; top panes height (40 %)
-    mov ebx, [rsp+104]
-    ; widths
-    mov eax, ebx
-    xor edx, edx
-    mov ecx, 3
-    div ecx
-    sub eax, 2
-    mov [rsp+128], eax               ; 1/3 width
-    mov eax, ebx
-    shr eax, 1
-    sub eax, 2
-    mov [rsp+132], eax               ; 1/2 width
-    cmp qword [rdi+MG_THREE], 0
-    je .two
-    mov ebp, [rsp+124]
-    mov ebx, [rsp+128]
-    MVID rsi, ID_RL, 0, r13, rbx, rbp
-    mov r12d, [rsp+128]
-    add r12d, 2
-    MVID rsi, ID_RO, r12, r13, rbx, rbp
-    mov r12d, [rsp+128]
-    lea r12d, [r12*2+4]
-    MVID rsi, ID_RR, r12, r13, rbx, rbp
-    jmp .out
-.two:
-    mov ebp, [rsp+124]
-    mov ebx, [rsp+132]
-    MVID rsi, ID_RL, 0, r13, rbx, rbp
-    mov r12d, [rsp+104]
-    shr r12d, 1
-    MVID rsi, ID_RO, r12, r13, 0, rbp
-    mov r12d, [rsp+104]
-    shr r12d, 1
-    add r12d, 2
-    MVID rsi, ID_RR, r12, r13, rbx, rbp
-.out:
-    mov eax, [rsp+124]
-    add eax, r13d
-    add eax, r14d
-    mov r13d, eax                    ; y of the output pane
-    mov ebp, [rsp+108]
-    sub ebp, r13d
-    jns .o
-    xor ebp, ebp
-.o:
-    mov ebx, [rsp+104]
-    MVID rsi, ID_RM, 0, r13, rbx, rbp
-    EPILOG 224
+    PROLOG 64
+    mov rax, [rdx+MG_THREE]
+    invoke compare_merge_layout, rcx, rax
+    EPILOG 64
 
 mg_theme:
     PROLOG 64
@@ -824,6 +670,7 @@ mg_proc:
     invoke GetDlgItem, rsi, ID_EDIT_O
     invoke SetWindowTextW, rax, &r14+SS_PATHO
     invoke mg_theme, rsi, r15
+    invoke compare_ui_init, rsi, 2
     xor eax, eax
     EPILOG 320
 

@@ -310,15 +310,15 @@ theme_set:
     test rbx, rbx
     jnz .dark
     mov dword [th_bg], 0xFFFFFF
-    mov dword [th_fg], 0x2A170F
-    mov dword [th_panel], 0xFAF9F8
-    mov dword [th_diff], 0xE2E2FE
-    mov dword [th_lonly], 0xE7FCDC
-    mov dword [th_ronly], 0xFEF2E0
-    mov dword [th_type], 0xC7F3FE
-    mov dword [th_same], 0x8B7464
-    mov dword [th_hl], 0xEB6325
-    mov dword [th_conf], 0x7171F8
+    mov dword [th_fg], 0x303030
+    mov dword [th_panel], 0xF8F8F8
+    mov dword [th_diff], 0xFAEEDD
+    mov dword [th_lonly], 0xE4F2E3
+    mov dword [th_ronly], 0xF8EADB
+    mov dword [th_type], 0xD7F2FF
+    mov dword [th_same], 0x757575
+    mov dword [th_hl], 0xE47735
+    mov dword [th_conf], 0xD7D7FA
     mov dword [th_tc_mod], 0xF9E8DC          ; IntelliJ light: modified #DCE8F9
     mov dword [th_tc_modin], 0xF0C7A9        ;   inline change #A9C7F0
     mov dword [th_tc_ins], 0xDCF1DC          ;   inserted #DCF1DC
@@ -328,22 +328,22 @@ theme_set:
     mov dword [th_tc_delb], 0xA0A0A0
     mov dword [th_tc_gap], 0xF2F0EE          ;   empty side of a changed block #EEF0F2
     mov dword [th_card_bg], 0xFFFFFF
-    mov dword [th_card_border], 0xEBE7E5
+    mov dword [th_card_border], 0xDEDEDE
     mov dword [th_card_hover_bg], 0xFCFAF8
     mov dword [th_card_hover_border], 0xB8A394
-    mov dword [th_accent], 0xEB6325
+    mov dword [th_accent], 0xE47735
     jmp .brushes
 .dark:
-    mov dword [th_bg], 0x221C18
-    mov dword [th_fg], 0xF6F4F3
-    mov dword [th_panel], 0x181412
-    mov dword [th_diff], 0x362024
-    mov dword [th_lonly], 0x223D26
-    mov dword [th_ronly], 0x223554
-    mov dword [th_type], 0x442C1B
-    mov dword [th_same], 0x9E9994
-    mov dword [th_hl], 0xFA9638
-    mov dword [th_conf], 0x1E70B0
+    mov dword [th_bg], 0x22201E
+    mov dword [th_fg], 0xD4D1CD
+    mov dword [th_panel], 0x302D2B
+    mov dword [th_diff], 0x4E3A2B
+    mov dword [th_lonly], 0x34432C
+    mov dword [th_ronly], 0x4D3D2E
+    mov dword [th_type], 0x30444E
+    mov dword [th_same], 0x96928C
+    mov dword [th_hl], 0xD69858
+    mov dword [th_conf], 0x3F3559
     mov dword [th_tc_mod], 0x4E3A2B          ; IntelliJ dark: modified #2B3A4E
     mov dword [th_tc_modin], 0x7A573D        ;   inline change #3D577A
     mov dword [th_tc_ins], 0x2F4026          ;   inserted #26402F
@@ -352,11 +352,11 @@ theme_set:
     mov dword [th_tc_insb], 0x5E9A4E
     mov dword [th_tc_delb], 0x857F7B
     mov dword [th_tc_gap], 0x1B1816          ;   empty side #16181B
-    mov dword [th_card_bg], 0x28211C
-    mov dword [th_card_border], 0x42362E
-    mov dword [th_card_hover_bg], 0x342B24
-    mov dword [th_card_hover_border], 0xFA9638
-    mov dword [th_accent], 0xFA9638
+    mov dword [th_card_bg], 0x302D2B
+    mov dword [th_card_border], 0x464341
+    mov dword [th_card_hover_bg], 0x393634
+    mov dword [th_card_hover_border], 0xD69858
+    mov dword [th_accent], 0xD69858
 .brushes:
     call settings_colors
     mov rcx, [th_bgbrush]

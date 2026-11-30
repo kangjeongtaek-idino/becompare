@@ -1235,25 +1235,6 @@ tv_save:
     EPILOG 1216
 
 ; ---------------------------------------------------------------- layout
-%macro PLACE 2
-    mov ecx, %2
-    call scl
-    mov ebx, eax
-    ; wrap to the next toolbar row when the control would leave the client area
-    cmp r12d, r14d
-    je %%fit
-    lea eax, [r12+rbx]
-    cmp eax, [rsp+104]
-    jbe %%fit
-    mov r12d, r14d
-    lea r13d, [r13+r15]
-    add r13d, r14d
-%%fit:
-    MVID rsi, %1, r12, r13, rbx, r15
-    lea r12d, [r12+rbx]
-    add r12d, r14d
-%endmacro
-
 tv_layout:
     PROLOG 192
     mov rsi, rcx
@@ -1274,63 +1255,8 @@ tv_layout:
     mov ebp, [rsp+108]
     jmp .h
 .normal:
-    mov edx, [rsp+104]
-    invoke pb_layout, rsi, rdx, r14
+    invoke compare_text_toolbar, rsi
     mov r13d, eax
-    mov r12d, r14d
-    PLACE ID_COMPARE, 96
-    PLACE ID_BTN_PREV, 40
-    PLACE ID_BTN_NEXT, 40
-    PLACE ID_BTN_CLR, 56
-    PLACE ID_BTN_CRL, 56
-    PLACE ID_BTN_UNDO, 40
-    PLACE ID_BTN_REDO, 40
-    PLACE ID_BTN_SVL, 90
-    PLACE ID_BTN_SVR, 100
-    PLACE ID_BTN_ALN, 100
-    PLACE ID_BTN_ALC, 100
-    PLACE ID_BTN_XLS, 90
-    PLACE ID_BTN_PATCH, 90
-    PLACE ID_BTN_PCLIP, 90
-    PLACE ID_BTN_HIST, 60
-    lea r13d, [r13+r15]
-    add r13d, r14d
-    mov r12d, r14d
-    PLACE ID_CHK_CASE, 110
-    PLACE ID_CHK_SPC, 90
-    PLACE ID_CHK_TRIM, 120
-    PLACE ID_CHK_BLANK, 100
-    PLACE ID_CHK_CMT, 90
-    PLACE ID_EDIT_CMT, 56
-    PLACE ID_CHK_SYN, 100
-    PLACE ID_CHK_IDS, 140
-    PLACE ID_CHK_FOLD, 170
-    PLACE ID_CMB_CTX, 90
-    PLACE ID_CMB_ENC, 190
-    PLACE ID_CHK_UNI, 110
-    PLACE ID_CHK_WORD, 110
-    PLACE ID_CHK_CHAR, 110
-    PLACE ID_CHK_SPLIT, 120
-    PLACE ID_CHK_SCRL, 130
-    PLACE ID_CHK_WS, 100
-    PLACE ID_CHK_NUM, 90
-    PLACE ID_LBL_INFO, 520
-    lea r13d, [r13+r15]
-    add r13d, r14d
-    mov r12d, r14d
-    PLACE ID_ED_LFIND, 40
-    PLACE ID_ED_FIND, 160
-    PLACE ID_ED_NEXT, 70
-    PLACE ID_ED_PREV, 70
-    PLACE ID_ED_LREPL, 56
-    PLACE ID_ED_REPL, 160
-    PLACE ID_ED_RONE, 70
-    PLACE ID_ED_RALL, 100
-    PLACE ID_ED_CASE, 110
-    PLACE ID_LBL_RULES, 160
-    PLACE ID_EDIT_RULES, 220
-    lea r13d, [r13+r15]
-    add r13d, r14d                   ; y of the panes
     mov ebp, [rsp+108]
     sub ebp, r13d
     jns .h
@@ -1346,6 +1272,7 @@ tv_layout:
     mov eax, [rax+TV_UNI]
     mov [rsp+176], eax
 .nouni:
+    invoke compare_text_heading, rsi, [rsp+176]
     mov ecx, 46
     call scl
     mov r14d, eax                    ; gutter width
@@ -1620,6 +1547,10 @@ tv_proc:
     invoke tv_prefs_load, rsi, r15   ; the view options as they were used last
     invoke tv_opts_apply, rsi, r14
     invoke tv_theme, rsi, r15
+    cmp qword [r14+SS_EMBED], 0
+    jne .ui_ready
+    invoke compare_ui_init, rsi, 1
+.ui_ready:
     xor eax, eax
     EPILOG 320
 

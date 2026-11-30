@@ -5,6 +5,7 @@
 %include "inc/app.inc"
 %include "inc/export.inc"
 
+extern compare_ui_init, compare_text_toolbar, compare_text_heading
 extern PostMessageW, wcsstr, ShowWindow, mk, write_utf8, browse_save_as, input_box, wcstoul
 extern us_push, us_pop, us_clear, us_free, s_un_done, s_un_redone, s_un_none, s_un_noredo, us_focus_edit, us_same_text, s_b_undo, s_b_redo, g_undo, g_redo
 extern OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard, GlobalAlloc, GlobalLock, GlobalUnlock

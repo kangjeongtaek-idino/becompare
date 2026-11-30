@@ -1,7 +1,11 @@
 # BeCompare — x64 어셈블리 구현 (Win32 GUI)
 
 파일·폴더 비교 도구 기능 PRD를 기반으로 **x64 NASM 어셈블리**로 구현한 Windows GUI 비교·병합·동기화 도구입니다.
-화면과 비교·병합 알고리즘은 어셈블리로 구현하며, 인스턴스 간 파일·설정 충돌 보호는 Windows API를 사용하는 C 지원 모듈(`gui/concurrency.c`)에서 처리합니다.
+비교·병합 알고리즘과 세션은 어셈블리로 구현하며, 공통 비교 화면 배치·그리기(`gui/compare_ui.c`)와 인스턴스 간 파일·설정 충돌 보호(`gui/concurrency.c`) 등은 Windows API를 사용하는 C 지원 모듈에서 처리합니다.
+
+폴더·텍스트 비교와 병합 화면은 중립적인 밝은/어두운 테마, 평평한 도구 모음과 일관된 상태 색상을 사용합니다. 텍스트 비교의 **비교 옵션**을 펼치면 공백·구문 강조·접기·통합 보기·인코딩·정렬·내보내기를 설정할 수 있고, **바꾸기**를 펼치면 바꾸기 입력란과 동작이 나타납니다. 찾기와 주요 이동·적용·저장 버튼은 항상 보입니다.
+
+텍스트 병합은 **왼쪽 원본 / 편집 가능한 병합 결과 / 오른쪽 원본**의 3열입니다. 원본과 결과 사이 화살표는 현재 충돌에 해당 원본을 적용합니다. 기준 파일을 지정한 3-way 병합에서는 **기준 파일 보기**로 아래에 원본 기준 파일을 펼칠 수 있습니다. 폴더 병합의 제외 패턴은 **비교 옵션** 안에 있고, 충돌 필터와 경로 검색은 항상 보입니다.
 
 > PRD(공개 정보를 정리한 문서)의 요구사항을 따라 만든 독립 구현입니다.
 
@@ -30,7 +34,7 @@ powershell -File build.ps1          # src/bc.asm -> bc.exe (이전 단계의 콘
 ```
 
 - 성공하면 마지막 줄에 `built bcgui.exe`(또는 `built bc.exe`)가 출력되고 실행 파일이 저장소 루트에 만들어집니다. 중간 산출물은 `build/`에 쌓입니다.
-- `build-gui.ps1`은 `gui/`의 모듈을 하나씩 `nasm -f win64`로 어셈블하고 C 지원 모듈(`concurrency.c`, `help.c`, `recover.c`, `remote.c`)을 C11로 컴파일합니다. 리소스(`gui/res/app.rc`, 매니페스트)는 `windres`로 컴파일한 뒤 `gcc -mwindows`로 링크합니다. 링크 라이브러리: user32, gdi32, comctl32, comdlg32, shell32, ole32, dwmapi, wininet, gdiplus, uxtheme, shlwapi, version, advapi32, normaliz, ws2_32, secur32, crypt32.
+- `build-gui.ps1`은 `gui/`의 모듈을 하나씩 `nasm -f win64`로 어셈블하고 C 지원 모듈(`concurrency.c`, `help.c`, `recover.c`, `remote.c`, `compare_ui.c`)을 C11로 컴파일합니다. 리소스(`gui/res/app.rc`, 매니페스트)는 `windres`로 컴파일한 뒤 `gcc -mwindows`로 링크합니다. 링크 라이브러리: user32, gdi32, comctl32, comdlg32, shell32, ole32, dwmapi, wininet, gdiplus, uxtheme, shlwapi, version, advapi32, normaliz, ws2_32, secur32, crypt32.
 - 새 모듈을 추가하면 `build-gui.ps1`의 `$optional` 목록에 이름을 넣어야 링크됩니다.
 
 ### 검사 (빌드 후)

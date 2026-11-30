@@ -24,6 +24,7 @@
 #include <wchar.h>
 extern int bc_winmain(HINSTANCE);
 extern uint64_t g_dark, g_nsess;
+extern void *g_sess[64];
 extern int __real_browse_folder(HWND,wchar_t*);
 static wchar_t fakeFolder[700];static int browseCalls,cancelFolder;
 int __wrap_browse_folder(HWND h,wchar_t*out){
@@ -75,7 +76,7 @@ extern uint32_t th_lonly, th_ronly, th_conf;
 #define IDM_LIGHT 1030
 #define IDM_DARK 1031
 
-static int checks, failed, shiftDown, ctrlDown, boxes, mergeMode, fmergeMode, browseMode, findMode, mftMode, usnMode, folderMode, pvMode, settingsMode, expectBoxes, shownBoxes;
+static int checks, failed, shiftDown, ctrlDown, boxes, mergeMode, merge3Mode, workspaceMode, fmergeMode, browseMode, findMode, mftMode, usnMode, folderMode, pvMode, settingsMode, expectBoxes, shownBoxes;
 static wchar_t findRoot[600], probeName[80], probePath[700];
 static wchar_t lastBox[400];
 static int boxAnswer, deleteCalls, deleteMode;
@@ -224,11 +225,66 @@ static BOOL CALLBACK onId(HWND h,LPARAM l){(void)l;if(GetDlgCtrlID(h)==wantedId)
 static HWND pane(int id){wanted=NULL;wantedId=id;EnumChildWindows(frame,onId,0);return wanted;}
 static int is(HWND h,int r,int col,COLORREF want){COLORREF c=0;int has=back(h,r,col,&c);if(!has||c!=want)printf("row %d column %d: expected %06X, got %s%06X\n",r,col,(unsigned)want,has?"":"none ",(unsigned)c);return has&&c==want;}
 static int none(HWND h,int r,int col){COLORREF c=0;return !back(h,r,col,&c);}
+/* Exercise real layout and buttons, including ancestor visibility and compact
+   toolbars. WS_VISIBLE is intentional: the entire test frame is hidden. */
+static int visibleStyle(HWND h){return h&&(GetWindowLongPtrW(h,GWL_STYLE)&WS_VISIBLE)!=0;}
+static void compareLayoutChecks(HWND h,int kind){
+ RECT original;GetWindowRect(h,&original);POINT pos={original.left,original.top};ScreenToClient(GetParent(h),&pos);
+ HWND primary=GetDlgItem(h,kind==1?201:kind==2?610:700);
+ int textLen=kind==3?0:GetWindowTextLengthW(primary);
+ check(GetDlgItem(h,290)!=NULL,"comparison view has an options toggle");
+ check(!SendMessageW(GetDlgItem(h,290),BM_GETCHECK,0,0),"detailed options start collapsed");
+ int advanced=kind==1?211:kind==2?661:704;
+ check(!visibleStyle(GetDlgItem(h,advanced)),"collapsed options are hidden");
+ const int widths[]={640,900,1400};
+ for(int i=0;i<3;i++){
+  MoveWindow(h,pos.x,pos.y,widths[i],720,TRUE);RECT r,client;GetClientRect(h,&client);GetWindowRect(primary,&r);
+  check(r.bottom-r.top>150&&r.right-r.left>100,"compact layout leaves space for the document at each width");
+  int inside=1;
+  for(HWND c=GetWindow(h,GW_CHILD);c;c=GetWindow(c,GW_HWNDNEXT))if(visibleStyle(c)){
+   RECT cr;GetWindowRect(c,&cr);POINT p={cr.left,cr.top};ScreenToClient(h,&p);
+   if(p.x<0||p.x+cr.right-cr.left>client.right)inside=0;
+  }
+  check(inside,"visible controls fit the client width");
+  if(kind==2){
+   RECT l,m,rr;GetWindowRect(GetDlgItem(h,601),&l);GetWindowRect(primary,&m);GetWindowRect(GetDlgItem(h,603),&rr);
+   check(l.right<=m.left&&m.right<=rr.left&&l.top==m.top&&m.top==rr.top&&l.bottom==m.bottom&&m.bottom==rr.bottom,"merge displays left, editable result and right in three aligned columns");
+  }
+ }
+ MoveWindow(h,pos.x,pos.y,original.right-original.left,original.bottom-original.top,TRUE);
+ RECT before,after;GetWindowRect(primary,&before);SendMessageW(GetDlgItem(h,290),BM_CLICK,0,0);GetWindowRect(primary,&after);
+ check(visibleStyle(GetDlgItem(h,advanced))&&after.top>before.top,"options toggle expands the panel above the content");
+ SendMessageW(GetDlgItem(h,290),BM_CLICK,0,0);GetWindowRect(primary,&after);
+ check(!visibleStyle(GetDlgItem(h,advanced))&&after.top==before.top,"closing options restores the document space");
+ if(kind==1){
+  check(!visibleStyle(GetDlgItem(h,306)),"replacement controls start hidden");
+  SendMessageW(GetDlgItem(h,291),BM_CLICK,0,0);
+  check(visibleStyle(GetDlgItem(h,306))&&visibleStyle(GetDlgItem(h,308)),"replace toggle exposes the replacement field and actions");
+  SendMessageW(GetDlgItem(h,291),BM_CLICK,0,0);
+  SendMessageW(GetDlgItem(h,290),BM_CLICK,0,0); /* subsequent tests interact with the options */
+ }
+ if(kind==2){
+  HWND base=GetDlgItem(h,602),toggle=GetDlgItem(h,296);
+  check(!visibleStyle(base),"ancestor starts hidden without reducing the result pane");
+  check(IsWindowEnabled(toggle)==!!(merge3Mode||workspaceMode),"ancestor toggle is enabled only for a three-way merge");
+  if(merge3Mode||workspaceMode){
+   SendMessageW(toggle,BM_CLICK,0,0);RECT br,m;GetWindowRect(base,&br);GetWindowRect(primary,&m);
+   check(visibleStyle(base)&&br.top>=m.bottom&&br.bottom>br.top,"ancestor opens below the three merge columns");
+   SendMessageW(toggle,BM_CLICK,0,0);check(!visibleStyle(base),"ancestor can be collapsed again");
+  }
+ }
+ check(kind==3||GetWindowTextLengthW(primary)==textLen,"layout changes preserve document contents");
+}
 static void mergeChecks(void){
  HWND l=NULL,r=NULL,m=NULL;wchar_t t[1024];
  for(int i=0;i<200;i++){l=pane(ID_RL);r=pane(ID_RR);m=pane(ID_RM);if(l&&r&&m&&lineText(m,1,t,1024)>0)break;Sleep(50);}
  check(l&&r&&m,"merge session has its panes");
  if(!l||!r||!m)return;
+ compareLayoutChecks(GetParent(m),2);
+ if(merge3Mode){
+  check((GetWindowLongPtrW(l,GWL_STYLE)&ES_READONLY)&&(GetWindowLongPtrW(r,GWL_STYLE)&ES_READONLY)&&!(GetWindowLongPtrW(m,GWL_STYLE)&ES_READONLY),"three-way merge keeps originals read-only and result editable");
+  SendMessageW(m,EM_SETMODIFY,0,0);return;
+ }
  lineText(m,1,t,1024);check(!wcsncmp(t,L"<<<<<<<",7),"merge ran: the output starts its first conflict on row 1");
  /* left: rows 1, 3, 6 differ; right: rows 1, 4, 6 */
  check(is(l,1,0,th_lonly)&&is(l,1,20,th_lonly)&&is(l,3,0,th_lonly)&&is(l,6,5,th_lonly),"left pane: changed lines have the left colour");
@@ -282,6 +338,7 @@ static void fmergeChecks(void){
  printf("list rows: %d\n",list?(int)SendMessageW(list,LVM_GETITEMCOUNT,0,0):-1);
  check(run&&list&&SendMessageW(list,LVM_GETITEMCOUNT,0,0)==4,"folder merge lists the four files");
  if(!run||!list)return;
+ compareLayoutChecks(fmv,3);
  SetWindowTextW(GetDlgItem(fmv,706),L"auto");
  check(SendMessageW(list,LVM_GETITEMCOUNT,0,0)==1,"folder merge path filter narrows the visible rows");
  SetWindowTextW(GetDlgItem(fmv,706),L"");
@@ -307,6 +364,43 @@ static void fmergeChecks(void){
  check(holds(L"fm\\O\\auto.txt","LEFT\r\nmid\r\nRIGHT\r\n"),"non-conflicting 3-way text changes were automatically merged by diff3");
  check(holds(L"fm\\O\\c1.txt","stale")&&holds(L"fm\\O\\c2.txt","fresh"),"conflicting files in the output were not overwritten");
  check(holds(L"fm\\L\\c1.txt","L")&&holds(L"fm\\R\\c1.txt","R")&&holds(L"fm\\B\\c1.txt","base"),"the inputs were not changed");
+}
+static void workspaceChecks(void){
+ for(int i=0;i<200&&g_nsess<5;i++)Sleep(50);
+ check(g_nsess==5,"workspace opens folder, text, merge and folder-merge tabs together");
+ if(g_nsess!=5)return;
+ const wchar_t *classes[]={L"BCFolder",L"BCText",L"BCMerge",L"BCFMerge"};
+ /* SS_HVIEW is the second qword of every session. Reading the actual session
+    handles also checks that loading one tab did not overwrite another. */
+ for(int i=1;i<=4;i++){
+  HWND tab=FindWindowExW(frame,NULL,WC_TABCONTROLW,NULL);
+  SendMessageW(tab,TCM_SETCURSEL,i,0);
+  NMHDR selected={tab,(UINT_PTR)GetDlgCtrlID(tab),TCN_SELCHANGE};
+  SendMessageW(frame,WM_NOTIFY,selected.idFrom,(LPARAM)&selected);
+  HWND h=(HWND)((uintptr_t*)g_sess[i])[1];wchar_t cls[40];GetClassNameW(h,cls,40);
+  check(!wcscmp(cls,classes[i-1]),"workspace tab retains its session type and window");
+  /* sess_open posts BC_RUN. A restored tab can exist before its comparison
+     starts, so inspect layout only after its completion label is populated. */
+  if(i==2){
+   wchar_t infoText[128];int ready=0;
+   for(int n=0;n<200;n++){
+    GetWindowTextW(GetDlgItem(h,250),infoText,128);
+    if(wcsstr(infoText,L"\xCC28\xC774 4\xAC1C")){ready=1;break;}
+    Sleep(50);
+   }
+   check(ready,"workspace text comparison finishes before layout inspection");
+  }
+  if(i==3){
+   for(int n=0;n<200&&!GetWindowTextLengthW(GetDlgItem(h,650));n++)Sleep(50);
+   check(GetWindowTextLengthW(GetDlgItem(h,650))>0,"workspace merge finishes before layout inspection");
+  }
+  if(i==2)compareLayoutChecks(h,1);
+  if(i==3)compareLayoutChecks(h,2);
+  if(i==4)compareLayoutChecks(h,3);
+  SendMessageW(h,WM_APP+10,0,0); /* collect options back into the session buffer */
+  if(i==3)SendMessageW(GetDlgItem(h,610),EM_SETMODIFY,0,0); /* generated demo result needs no save */
+ }
+ check(g_nsess==5,"collecting all four tabs preserves the workspace");
 }
 /* ---- temporary files: what this process left under %TEMP%\\BeCompareAsm is gone when WinMain returns */
 static wchar_t ownTemp[600];
@@ -1411,6 +1505,7 @@ static DWORD WINAPI watcher(void*arg){
   Sleep(50);
  }
  if(recoverMode){recoverChecks();return 0;}
+ if(workspaceMode){workspaceChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(browseMode){tabRowChecks();tooltipChecks();browseChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(settingsMode){tabRowChecks();preferencesChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(findMode){findChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
@@ -1427,6 +1522,7 @@ static DWORD WINAPI watcher(void*arg){
  }
  check(ra&&rb,"text session has both panes");
  if(!ra||!rb){PostMessageW(frame,WM_CLOSE,0,0);return 0;}
+ compareLayoutChecks(view,1);
  check(info(L"차이 4개"),"compare ran and reports 4 differences");
  check(!SendMessageW(ra,EM_CANUNDO,0,0)&&!SendMessageW(rb,EM_CANUNDO,0,0),"colouring is not an undo step");
  check(!IsWindowVisible(frame)||getenv("BC_UITEST_SHOW"),"window stays hidden during the test");
@@ -1562,7 +1658,9 @@ static DWORD WINAPI watcher(void*arg){
 static DWORD WINAPI watchdog(void*arg){(void)arg;Sleep(mftMode?170000:60000);printf("FAIL timed out\n");fflush(stdout);ExitProcess(3);}
 int main(int argc,char**argv){
  wchar_t a[400],b[400];
- mergeMode=argc>1&&!strcmp(argv[1],"merge");
+ merge3Mode=argc>1&&!strcmp(argv[1],"merge3");
+ workspaceMode=argc>1&&!strcmp(argv[1],"workspace");
+ mergeMode=merge3Mode||(argc>1&&!strcmp(argv[1],"merge"));
  fmergeMode=argc>1&&!strcmp(argv[1],"fmerge");
  browseMode=argc>1&&!strcmp(argv[1],"browse");
  settingsMode=argc>1&&!strcmp(argv[1],"settings");
@@ -1589,6 +1687,7 @@ int main(int argc,char**argv){
  fixture();
  GetFullPathNameW(L"ui_a.c",400,a,NULL);GetFullPathNameW(L"ui_b.c",400,b,NULL);
  swprintf(cmdline,1200,L"bcgui.exe %ls \"%ls\" \"%ls\"",mergeMode?L"merge":L"text",a,b);
+ if(merge3Mode){wcscat(cmdline,L" \"");wcscat(cmdline,a);wcscat(cmdline,L"\"");}
  if(browseMode||findMode||mftMode||settingsMode||recoverMode)wcscpy(cmdline,L"bcgui.exe");
  if(pvMode){wchar_t fa[400],fb[400];GetFullPathNameW(L"fp\\a",400,fa,NULL);GetFullPathNameW(L"fp\\b",400,fb,NULL);swprintf(cmdline,1200,L"bcgui.exe folder \"%ls\" \"%ls\"",fa,fb);}
  if(remoteMode){wchar_t fb[400];GetFullPathNameW(L"fc\\b",400,fb,NULL);swprintf(cmdline,1200,L"bcgui.exe folder \"sftp://tester@sftp.invalid/\" \"%ls\"",fb);}
@@ -1597,6 +1696,20 @@ int main(int argc,char**argv){
   wchar_t l[400],r[400],bs[400],o[400];fmergeFixture();
   GetFullPathNameW(L"fm\\L",400,l,NULL);GetFullPathNameW(L"fm\\R",400,r,NULL);GetFullPathNameW(L"fm\\B",400,bs,NULL);GetFullPathNameW(L"fm\\O",400,o,NULL);
   swprintf(cmdline,1200,L"bcgui.exe foldermerge \"%ls\" \"%ls\" \"%ls\" \"%ls\"",l,r,bs,o);
+ }
+ if(workspaceMode){
+  wchar_t ws[400],left[400],right[400],base[400],out[400];fmergeFixture();
+  GetFullPathNameW(L"compare-ui.bcw",400,ws,NULL);GetFullPathNameW(L"fm\\L",400,left,NULL);GetFullPathNameW(L"fm\\R",400,right,NULL);GetFullPathNameW(L"fm\\B",400,base,NULL);GetFullPathNameW(L"fm\\O",400,out,NULL);
+  WritePrivateProfileStringW(L"Workspace",L"Count",L"4",ws);WritePrivateProfileStringW(L"Workspace",L"Active",L"2",ws);
+  const wchar_t *types[]={L"folder",L"text",L"merge",L"foldermerge"};
+  for(int i=0;i<4;i++){
+   wchar_t sec[16];swprintf(sec,16,L"Tab%d",i+1);
+   WritePrivateProfileStringW(sec,L"Type",types[i],ws);
+   WritePrivateProfileStringW(sec,L"A",i==0||i==3?left:a,ws);WritePrivateProfileStringW(sec,L"B",i==0||i==3?right:b,ws);
+   WritePrivateProfileStringW(sec,L"C",i==3?base:i==2?a:L"",ws);
+   WritePrivateProfileStringW(sec,L"Out",i==3?out:L"",ws);
+  }
+  swprintf(cmdline,1200,L"bcgui.exe \"%ls\"",ws);
  }
  mainTid=GetCurrentThreadId();
  CloseHandle(CreateThread(NULL,0,watchdog,NULL,0,NULL));

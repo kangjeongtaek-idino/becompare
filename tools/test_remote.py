@@ -191,7 +191,10 @@ def remote_checks(test_exe, app_exe, work, env):
     # --- SFTP against the sftp-server of OpenSSH
     server = _sftp_server()
     if server:
-        e = dict(env, BC_SFTP_SERVER=f'"{server}"')
+        # This binary lives in usr/lib/ssh; its MSYS DLLs live in usr/bin.
+        # A shell outside Git Bash need not have that directory on PATH.
+        e = dict(env, BC_SFTP_SERVER=f'"{server}"',
+                 PATH=str(server.parents[2] / "bin") + os.pathsep + env.get("PATH", ""))
         unit("tree", "sftp://tester@sftp.invalid" + _msys(tree), ini, tree, 1, e=e)
         app("folder compare: an SFTP side equal to the local folder", ["folder", "sftp://tester@sftp.invalid" + _msys(tree), tree, "/exit"], 0, e)
         app("folder compare: an SFTP side that differs", ["folder", changed, "sftp://tester@sftp.invalid" + _msys(tree), "/exit"], 1, e)

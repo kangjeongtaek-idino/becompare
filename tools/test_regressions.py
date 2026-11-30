@@ -39,6 +39,8 @@ run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/recover.c","-o",OUT
 MODS.append("recover")
 run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/remote.c","-o",OUT/"remote.obj"])
 MODS.append("remote")
+run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/compare_ui.c","-o",OUT/"compare_ui.obj"])
+MODS.append("compare_ui")
 run(["windres","res/app.rc","-O","coff","-o",OUT/"app.res.o"],ROOT/"gui")
 run(["gcc","-mwindows",*[OUT/(m+".obj") for m in MODS],OUT/"app.res.o","-o",OUT/"bcgui.exe",*LIBS])
 r=run(["python","tools/hazard.py"])
@@ -93,7 +95,7 @@ from test_concurrency import process_checks
 concurrency_checks+=process_checks(OUT/"test_concurrency.exe",fixtures/"processes",ui_env)
 ui_checks=0
 ui_env_remote=dict(ui_env,BC_UITEST_SFTPD=f'"{sys.executable}" "{ROOT/"tools/manual/mini_sftpd.py"}"')
-for mode in ["text","merge","fmerge","browse","folder","folderremote","folderpv","find","findmft","findusn","settings","recover"]:
+for mode in ["text","merge","merge3","fmerge","workspace","browse","folder","folderremote","folderpv","find","findmft","findusn","settings","recover"]:
     r=run([OUT/"test_ui.exe",mode],fixtures/"ui",timeout=200 if mode.startswith("find") else 90,env=ui_env_remote if mode=="folderremote" else ui_env)
     if "SKIP" in r.stdout: print(r.stdout.splitlines()[0])
     (fixtures/("test_ui_"+mode+".log")).write_text(r.stdout,encoding="utf-8")

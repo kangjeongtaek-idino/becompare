@@ -2911,6 +2911,7 @@ fold_proc:
     invoke fold_crit_sync, rsi
     invoke SetTimer, rsi, 52, 500, 0        ; keeps "differences N" of the preview up to date
     invoke fold_theme, r15
+    invoke compare_ui_init, rsi, 3
     xor eax, eax
     EPILOG 320
 

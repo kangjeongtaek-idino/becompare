@@ -1,3 +1,5 @@
+param([string]$OutputFile = "$PSScriptRoot\bcgui.exe")
+$OutputFile = [System.IO.Path]::GetFullPath($OutputFile)
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\gui"
 New-Item -ItemType Directory -Force ..\build | Out-Null
@@ -30,6 +32,10 @@ $objs += '..\build\recover.obj'
 gcc -std=c11 -O2 -Wall -Wextra -c remote.c -o ..\build\remote.obj
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $objs += '..\build\remote.obj'
-gcc -mwindows @objs -o ..\bcgui.exe -luser32 -lgdi32 -lcomctl32 -lcomdlg32 -lshell32 -lole32 -loleaut32 -ldwmapi -lwininet -lgdiplus -luxtheme -lshlwapi -lversion -ladvapi32 -lnormaliz -lws2_32 -lsecur32 -lcrypt32
+gcc -std=c11 -O2 -Wall -Wextra -c compare_ui.c -o ..\build\compare_ui.obj
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-Write-Host 'built bcgui.exe'
+$objs += '..\build\compare_ui.obj'
+
+gcc -mwindows @objs -o $OutputFile -luser32 -lgdi32 -lcomctl32 -lcomdlg32 -lshell32 -lole32 -loleaut32 -ldwmapi -lwininet -lgdiplus -luxtheme -lshlwapi -lversion -ladvapi32 -lnormaliz -lws2_32 -lsecur32 -lcrypt32
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+Write-Host "built $OutputFile"

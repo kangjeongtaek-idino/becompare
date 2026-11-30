@@ -6,6 +6,7 @@
 %include "inc/app.inc"
 %include "inc/export.inc"
 
+extern compare_ui_init, compare_fmerge_layout
 extern CreateWindowExW, DefWindowProcW, SendMessageW, MoveWindow, GetClientRect, GetDlgItem, EnableWindow
 extern SetWindowLongPtrW, GetWindowLongPtrW, FillRect, SetFocus, GetWindowTextW, SetWindowTextW, InvalidateRect, SetWindowTheme
 extern FindFirstFileW, FindNextFileW, FindClose, CreateDirectoryW, CopyFileW, GetFileAttributesExW, GetFileAttributesW, SHCreateDirectoryExW, SetCursor, LoadCursorW
@@ -1470,113 +1471,10 @@ fm_run:
     EPILOG 4608
 
 ; ---------------------------------------------------------------- view
-%macro PLACE 2
-    mov ecx, %2
-    call scl
-    mov ebx, eax
-    ; wrap to the next toolbar row when the control would leave the client area
-    cmp r12d, r14d
-    je %%fit
-    lea eax, [r12+rbx]
-    cmp eax, [rsp+104]
-    jbe %%fit
-    mov r12d, r14d
-    lea r13d, [r13+r15]
-    add r13d, r14d
-%%fit:
-    MVID rsi, %1, r12, r13, rbx, r15
-    lea r12d, [r12+rbx]
-    add r12d, r14d
-%endmacro
-
 fm_layout:
-    PROLOG 224
-    mov rsi, rcx
-    invoke GetClientRect, rsi, &rsp+96
-    mov ecx, 4
-    call scl
-    mov r14d, eax
-    mov ecx, 26
-    call scl
-    mov r15d, eax
-    mov edx, [rsp+104]
-    invoke pb_layout, rsi, rdx, r14
-    mov r13d, eax
-    ; row 2: base and output
-    mov eax, r14d
-    lea eax, [rax*2+r14]
-    mov edx, [rsp+104]
-    sub edx, eax
-    jns .h
-    xor edx, edx
-.h:
-    shr edx, 1
-    mov [rsp+112], edx
-    mov ecx, 30
-    call scl
-    mov [rsp+116], eax
-    mov ecx, 110
-    call scl
-    mov [rsp+120], eax
-    mov r12d, r14d
-    mov ebx, [rsp+120]
-    MVID rsi, ID_LBL_BASE, r12, r13, rbx, r15
-    add r12d, [rsp+120]
-    mov ebx, [rsp+112]
-    sub ebx, [rsp+120]
-    sub ebx, [rsp+116]
-    MVID rsi, ID_EDIT_C, r12, r13, rbx, r15
-    add r12d, ebx
-    mov ebx, [rsp+116]
-    MVID rsi, ID_BROWSE_C, r12, r13, rbx, r15
-    mov r12d, r14d
-    add r12d, [rsp+112]
-    add r12d, r14d
-    mov ebx, [rsp+120]
-    MVID rsi, ID_LBL_OUT, r12, r13, rbx, r15
-    add r12d, [rsp+120]
-    mov ebx, [rsp+112]
-    sub ebx, [rsp+120]
-    sub ebx, [rsp+116]
-    MVID rsi, ID_EDIT_O, r12, r13, rbx, r15
-    add r12d, ebx
-    mov ebx, [rsp+116]
-    MVID rsi, ID_BROWSE_O, r12, r13, rbx, r15
-    ; row 3: buttons
-    lea r13d, [r13+r15]
-    add r13d, r14d
-    mov r12d, r14d
-    PLACE ID_COMPARE, 96
-    PLACE ID_STOP, 34
-    PLACE ID_BTN_TA, 56
-    PLACE ID_BTN_TB, 56
-    PLACE ID_BTN_TC, 40
-    PLACE ID_BTN_TD, 40
-    PLACE ID_BTN_UNDO, 40
-    PLACE ID_BTN_REDO, 40
-    PLACE ID_BTN_OPENM, 40
-    PLACE ID_BTN_RUNM, 40
-    PLACE ID_BTN_DOC, 90
-    ; row 4
-    lea r13d, [r13+r15]
-    add r13d, r14d
-    mov r12d, r14d
-    PLACE ID_CHKF, 130
-    PLACE ID_LBL_EXCL, 40
-    PLACE ID_FM_EXCL, 180
-    PLACE ID_LBL_FLT, 40
-    PLACE ID_FM_FLT, 160
-    PLACE ID_LBLI, 360
-    lea r13d, [r13+r15]
-    add r13d, r14d
-    mov ebp, [rsp+108]
-    sub ebp, r13d
-    jns .l
-    xor ebp, ebp
-.l:
-    mov ebx, [rsp+104]
-    MVID rsi, ID_LST, 0, r13, rbx, rbp
-    EPILOG 224
+    PROLOG 64
+    invoke compare_fmerge_layout, rcx
+    EPILOG 64
 
 fm_theme:
     PROLOG 64
@@ -1781,6 +1679,7 @@ fm_proc:
     invoke GetDlgItem, rsi, ID_EDIT_O
     invoke SetWindowTextW, rax, &r14+SS_PATHO
     invoke fm_theme, r15, rsi
+    invoke compare_ui_init, rsi, 4
     xor eax, eax
     EPILOG 320
 

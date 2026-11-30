@@ -4,6 +4,7 @@
 %include "inc/win.inc"
 %include "inc/app.inc"
 
+extern compare_ui_init
 extern FindFirstFileW, FindNextFileW, FindClose, CreateFileW, ReadFile, CloseHandle, CreateThread
 extern FindFirstChangeNotificationW, FindCloseChangeNotification
 extern Sleep

@@ -359,8 +359,6 @@ lvh_proc:
     mov r13, r9
     cmp edi, WM_NOTIFY
     jne .def
-    cmp qword [g_dark], 0
-    je .def
     cmp dword [r13+NMH_CODE], NM_CUSTOMDRAW
     jne .def
     invoke SendMessageW, rsi, 0x101F, 0, 0          ; LVM_GETHEADER
