@@ -3,7 +3,7 @@
 %include "inc/win.inc"
 %include "inc/app.inc"
 
-extern GetDlgItem, MoveWindow, SendMessageW, SetWindowTextW, GetWindowTextW
+extern GetDlgItem, MoveWindow, SendMessageW, SetWindowTextW, GetWindowTextW, SetFocus
 extern SetTextColor, SetBkColor, SetBkMode, CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu, GetWindowRect
 extern memset
 extern mk, scl, browse_folder, browse_open, g_iconfont, g_font, g_hinst, CreateWindowExW, GetParent, GetWindowLongPtrW, PostMessageW
@@ -12,6 +12,7 @@ extern th_card_bg, th_card_border, th_accent, th_same, g_dark
 extern SetWindowSubclass, DefSubclassProc, BeginPaint, EndPaint, FillRect, RoundRect
 extern CreateSolidBrush, CreatePen, SelectObject, DeleteObject, GetClientRect, DrawTextW
 extern GetDlgCtrlID, IsWindowEnabled, InvalidateRect, TrackMouseEvent
+extern GetDC, ReleaseDC, GetWindowTextLengthW, HideCaret, ShowCaret
 
 global mk_icon, tip_add, glyph_swap, icon_set, tips_apply
 global g_base, g_edit, g_run
@@ -32,6 +33,9 @@ glyph_swap: dw 0xE8AB, 0
 WSTR s_compare, "비교 (F5)"
 WSTR s_pop_folder, "폴더 선택…"
 WSTR s_pop_file, "압축 파일(ZIP) · 스냅샷(.bcss) 선택…"
+WSTR s_pop_sftp, "SFTP / 원격 연결…"
+WSTR s_cue_sftp, "sftp://사용자@서버:22/경로  (또는 ftpes://, ftps://, ftp://)"
+WSTR s_empty, ""
 
 section .bss
 alignb 8
@@ -466,6 +470,79 @@ pb_collect:
     invoke GetWindowTextW, rax, &rdi+SS_PATHB, 519
     EPILOG 64
 
+; pb_edit_proc(hwnd, msg, wParam, lParam, uIdSubclass, dwRefData=cue_str)
+pb_edit_proc:
+    PROLOG 160
+    mov rbx, rcx
+    mov esi, edx
+    mov r13, [rsp+160+120]           ; cue string pointer
+    mov [rsp+120], r8
+    mov [rsp+128], r9
+    xor r12d, r12d
+    cmp esi, 0x000F
+    je .def
+    invoke GetWindowTextLengthW, rbx
+    mov r12d, eax                    ; length before
+.def:
+    invoke DefSubclassProc, rbx, rsi, [rsp+120], [rsp+128]
+    mov r14, rax
+    cmp esi, 0x000F                  ; WM_PAINT
+    je .paint
+    cmp esi, 0x0007                  ; WM_SETFOCUS
+    je .inv
+    cmp esi, 0x0008                  ; WM_KILLFOCUS
+    je .inv
+    cmp esi, 0x0102                  ; WM_CHAR
+    je .chk_empty
+    cmp esi, 0x0100                  ; WM_KEYDOWN
+    je .chk_empty
+    cmp esi, 0x000C                  ; WM_SETTEXT
+    je .chk_empty
+    cmp esi, 0x0302                  ; WM_PASTE
+    je .chk_empty
+    cmp esi, 0x0300                  ; WM_CUT
+    je .chk_empty
+    cmp esi, 0x0303                  ; WM_CLEAR
+    je .chk_empty
+    jmp .d
+.chk_empty:
+    test r12d, r12d
+    jz .inv                          ; transitioned from empty -> clear placeholder residue
+    invoke GetWindowTextLengthW, rbx
+    test eax, eax
+    jnz .d
+.inv:
+    invoke InvalidateRect, rbx, 0, 1
+    jmp .d
+.paint:
+    test r13, r13
+    jz .d
+    invoke GetWindowTextLengthW, rbx
+    test eax, eax
+    jnz .d
+    invoke HideCaret, rbx
+    invoke GetDC, rbx
+    test rax, rax
+    jz .showcaret
+    mov r15, rax
+    invoke GetClientRect, rbx, &rsp+96
+    invoke FillRect, r15, &rsp+96, [th_bgbrush]
+    mov ecx, 6
+    call scl
+    add [rsp+96], eax
+    invoke SelectObject, r15, [g_font]
+    mov [rsp+112], rax
+    invoke SetTextColor, r15, #[th_same]
+    invoke SetBkMode, r15, 1         ; TRANSPARENT
+    invoke DrawTextW, r15, r13, -1, &rsp+96, 0x8824 ; DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS
+    invoke SelectObject, r15, [rsp+112]
+    invoke ReleaseDC, rbx, r15
+.showcaret:
+    invoke ShowCaret, rbx
+.d:
+    mov rax, r14
+    EPILOG 160
+
 ; pb_command(hview, id, isfolder) -> eax 1 if a browse button was handled
 pb_command:
     PROLOG 2304
@@ -516,6 +593,8 @@ pb_command:
     mov r15, rax
     invoke AppendMenuW, r15, MF_STRING, 1, &s_pop_folder
     invoke AppendMenuW, r15, MF_STRING, 2, &s_pop_file
+    invoke AppendMenuW, r15, MF_SEPARATOR, 0, 0
+    invoke AppendMenuW, r15, MF_STRING, 3, &s_pop_sftp
     invoke GetDlgItem, rsi, r12
     invoke GetWindowRect, rax, &rsp+2200
     mov ebx, [rsp+2200]
@@ -525,10 +604,18 @@ pb_command:
     invoke DestroyMenu, r15
     cmp ebx, 1
     je .fld
+    cmp ebx, 3
+    je .sftp
     cmp ebx, 2
     jne .done
     invoke browse_open, rsi, r14
     jmp .res
+.sftp:
+    invoke SetWindowSubclass, rdi, &pb_edit_proc, 1, &s_cue_sftp
+    invoke SetWindowTextW, rdi, &s_empty
+    invoke InvalidateRect, rdi, 0, 1
+    invoke SetFocus, rdi
+    jmp .done
 .fld:
     invoke browse_folder, rsi, r14
     jmp .res
