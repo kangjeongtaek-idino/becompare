@@ -11,15 +11,18 @@
 %define TVID_UNI   218
 %define TVID_WORD  219
 %define TVID_SCRL  220
+%define TVID_HSCRL 228
 %define TVID_WS    221
 %define TVID_CLR   243
 %define TVID_CRL   244
-%define PV_NCTL    13
+%define PV_NCTL    15
 
 section .rdata
 WSTR s_pv_msg, "미리 볼 수 있는 항목이 없습니다. 양쪽에 있는 텍스트 파일을 고르면 여기에 비교가 나옵니다."
 WSTR s_pv_side, "나란히"
 WSTR s_pv_uni, "합쳐서"
+WSTR s_pv_scrl, "수직 동기화"
+WSTR s_pv_hscrl, "좌우 동기화"
 WSTR f_pv_count, "차이점 %u개"
 WSTR s_pv_unsaved, "미리보기에서 바꾼 내용이 저장되지 않았습니다. 저장할까요?"
 WSTR s_pv_saved, "저장하고 폴더 비교 목록에 반영했습니다."
@@ -47,6 +50,8 @@ WSTR tt_pv_9, "나란히 보기: 왼쪽과 오른쪽을 두 창에 보여 줍니
 WSTR tt_pv_10, "합쳐서 보기: 삭제·추가 줄을 한 창에 이어서 보여 줍니다"
 WSTR tt_pv_11, "미리보기 설정"
 WSTR tt_pv_12, "아래쪽 비교 미리보기를 보이거나 숨깁니다"
+WSTR tt_pv_13, "미리보기 두 창의 위아래(수직) 스크롤을 동기화합니다"
+WSTR tt_pv_14, "미리보기 두 창의 좌우(가로) 스크롤을 동기화합니다"
 align 8
 tt_pv:
     dq ID_PV_PREV, tt_pv_0
@@ -62,8 +67,10 @@ tt_pv:
     dq ID_PV_UNI, tt_pv_10
     dq ID_PV_SET, tt_pv_11
     dq ID_BTN_PVTOG, tt_pv_12
+    dq ID_PV_SCRL, tt_pv_13
+    dq ID_PV_HSCRL, tt_pv_14
     dq 0, 0
-pv_ids: dd ID_PV_PREV, ID_PV_NEXT, ID_PV_SRC, ID_PV_PF, ID_PV_NF, ID_PV_CLR, ID_PV_CRL, ID_PV_SAVE, ID_PV_FOLD, ID_PV_LBL, ID_PV_SIDE, ID_PV_UNI, ID_PV_SET
+pv_ids: dd ID_PV_PREV, ID_PV_NEXT, ID_PV_SRC, ID_PV_PF, ID_PV_NF, ID_PV_CLR, ID_PV_CRL, ID_PV_SAVE, ID_PV_FOLD, ID_PV_SCRL, ID_PV_HSCRL, ID_PV_LBL, ID_PV_SIDE, ID_PV_UNI, ID_PV_SET
 section .text
 
 ; fold_pv_create(hwnd, fold): the controls of the preview and the view itself (hidden until a pair is chosen)
@@ -107,6 +114,8 @@ fold_pv_create:
     invoke GetWindowLongPtrW, r13, -16
     or eax, 0x1000
     invoke SetWindowLongPtrW, r13, -16, rax
+    invoke mk_chk, rsi, &s_pv_scrl, ID_PV_SCRL, 1
+    invoke mk_chk, rsi, &s_pv_hscrl, ID_PV_HSCRL, 1
     invoke mk_lbl, rsi, &s_empty, ID_PV_LBL
     invoke mk_lbl, rsi, &s_pv_msg, ID_LBL_PVMSG
     invoke tips_apply, rsi, &tt_pv
@@ -121,6 +130,11 @@ fold_pv_create:
     mov [r12+SS_HVIEW], rax
     mov [rbx+F_PVVIEW], rax
     mov [rbx+F_PVSESS], r12
+    mov r13, rax
+    invoke get_chk, r13, TVID_SCRL
+    invoke set_chk_id, rsi, ID_PV_SCRL, rax
+    invoke get_chk, r13, TVID_HSCRL
+    invoke set_chk_id, rsi, ID_PV_HSCRL, rax
 .d:
     mov qword [rbx+F_PVENT], -1
     mov qword [rbx+F_PVROW], -1
@@ -575,6 +589,10 @@ fold_pv_cmd:
     je .save
     cmp edi, ID_PV_FOLD
     je .fold
+    cmp edi, ID_PV_SCRL
+    je .scrl
+    cmp edi, ID_PV_HSCRL
+    je .hscrl
     cmp edi, ID_PV_SIDE
     je .side
     cmp edi, ID_PV_UNI
@@ -617,6 +635,18 @@ fold_pv_cmd:
     invoke set_chk_id, r12, TVID_FOLD, rbp
     invoke SendMessageW, r12, WM_COMMAND, TVID_FOLD, 0
     jmp .lbl
+.scrl:
+    invoke get_chk, rsi, ID_PV_SCRL
+    mov ebp, eax
+    invoke set_chk_id, r12, TVID_SCRL, rbp
+    invoke SendMessageW, r12, WM_COMMAND, TVID_SCRL, 0
+    jmp .d
+.hscrl:
+    invoke get_chk, rsi, ID_PV_HSCRL
+    mov ebp, eax
+    invoke set_chk_id, r12, TVID_HSCRL, rbp
+    invoke SendMessageW, r12, WM_COMMAND, TVID_HSCRL, 0
+    jmp .d
 .side:
     xor ebp, ebp
     jmp .mode
@@ -679,6 +709,7 @@ fold_pv_menu:
     call CreatePopupMenu
     mov rdi, rax
     PVMI 1, s_pm_scroll, TVID_SCRL
+    PVMI 3, s_pm_hscroll, TVID_HSCRL
     PVMI 2, s_pm_window, 0
     invoke AppendMenuW, rdi, MF_SEPARATOR, 0, 0
     invoke AppendMenuW, rdi, MF_GRAYED, 0, &s_pm_ign
@@ -759,6 +790,18 @@ fold_pv_menu:
     jmp .send
 .flip:
     mov r14d, TVID_SCRL
+    mov r15d, ID_PV_SCRL
+    cmp eax, 3
+    jne .flip_sc
+    mov r14d, TVID_HSCRL
+    mov r15d, ID_PV_HSCRL
+.flip_sc:
+    invoke get_chk, r12, r14
+    xor eax, 1
+    mov ebp, eax
+    invoke set_chk_id, r12, r14, rbp
+    invoke set_chk_id, rsi, r15, rbp
+    jmp .send
 .flip2:
     invoke get_chk, r12, r14
     xor eax, 1
@@ -776,7 +819,8 @@ fold_pv_menu:
     EPILOG 96
 
 section .rdata
-WSTR s_pm_scroll, "스크롤 동기화"
+WSTR s_pm_scroll, "수직 스크롤 동기화"
+WSTR s_pm_hscroll, "좌우 스크롤 동기화"
 WSTR s_pm_window, "별도 창에 Diff 표시"
 WSTR s_pm_ign, "차이점 무시"
 WSTR s_pm_ign0, "  사용 안 함"

@@ -204,8 +204,8 @@ void compare_merge_layout(HWND h,int three){
     EnableWindow(ctl(h,SHOW_BASE),three);
     int open=checked(h,OPTIONS);
     if(open)next(&b);
-    const int advanced[][2]={{647,110},{648,120},{658,120},{653,80},{654,80},{655,90},{661,110},{662,90},{663,120},{664,130}};
-    options(&b,advanced,10,open);
+    const int advanced[][2]={{647,110},{648,120},{658,120},{653,80},{654,80},{655,90},{661,110},{662,90},{663,120},{664,145},{665,145}};
+    options(&b,advanced,11,open);
     next(&b);place(h,650,b.gap,b.y,b.width-2*b.gap,b.row);next(&b);
     RECT r;GetClientRect(h,&r);
     int base=three&&checked(h,SHOW_BASE), available=maxi(0,r.bottom-b.y), bottom=base?available/4:0;

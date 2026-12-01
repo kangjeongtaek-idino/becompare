@@ -2651,6 +2651,9 @@ fold_layout:
     SEP
     PVP ID_PV_FOLD, 34
     SEP
+    PVP ID_PV_SCRL, 94
+    PVP ID_PV_HSCRL, 94
+    SEP
     PVP ID_PV_LBL, 130
     mov eax, [rsp+104]
     sub eax, r14d
@@ -3056,7 +3059,7 @@ fold_proc:
     je .b_autoref
     cmp ebx, ID_PV_PREV
     jb .def
-    cmp ebx, ID_BTN_PVTOG
+    cmp ebx, ID_PV_HSCRL
     ja .def
     invoke fold_pv_cmd, rsi, r15, rbx
     jmp .zero

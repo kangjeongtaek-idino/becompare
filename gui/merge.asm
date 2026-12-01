@@ -7,6 +7,7 @@
 
 extern compare_ui_init, compare_merge_layout
 extern PostMessageW, g_batch, g_dx_path, g_exitcode, g_hframe, batch_done
+extern SetWindowSubclass, DefSubclassProc, GetParent
 extern icon_set, g_prev, g_next, g_usel, g_user, g_both, g_save
 extern CreateWindowExW, DefWindowProcW, SendMessageW, MoveWindow, GetClientRect, GetDlgItem
 extern SetWindowLongPtrW, GetWindowLongPtrW, FillRect, SetFocus, GetWindowTextW, SetWindowTextW
@@ -80,6 +81,7 @@ global merge_register, merge_create, diff3_try_file
 %define ID_MG_SPC   662
 %define ID_MG_TRIM  663
 %define ID_MG_SCRL  664
+%define ID_MG_HSCRL 665
 
 section .rdata
 WSTR cn_merge, "BCMerge"
@@ -109,7 +111,8 @@ WSTR s_b_alc, "정렬 해제"
 WSTR s_mg_case, "대소문자 무시"
 WSTR s_mg_spc, "공백 무시"
 WSTR s_mg_trim, "앞뒤 공백 무시"
-WSTR s_mg_scrl, "스크롤 동기화"
+WSTR s_mg_scrl, "수직 스크롤 동기화"
+WSTR s_mg_hscrl, "좌우 스크롤 동기화"
 WSTR s_mg_hint, "정렬 지정: 먼저 병합(F5)을 실행하고, 왼쪽·오른쪽 원본 창에서 맞추려는 줄(여러 줄 선택 가능)을 각각 선택한 뒤 누르세요."
 WSTR s_mg_3way, "정렬 지정은 기준 파일이 없는 2-way 병합에서만 사용할 수 있습니다."
 WSTR s_mg_conf, "정렬 지정: 기존 정렬 지점과 순서가 맞지 않아 추가할 수 없습니다."

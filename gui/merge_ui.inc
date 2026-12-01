@@ -651,17 +651,21 @@ mg_proc:
     invoke mk_chk, rsi, &s_mg_spc, ID_MG_SPC, 0
     invoke mk_chk, rsi, &s_mg_trim, ID_MG_TRIM, 0
     invoke mk_chk, rsi, &s_mg_scrl, ID_MG_SCRL, 1
+    invoke mk_chk, rsi, &s_mg_hscrl, ID_MG_HSCRL, 1
     invoke tips_apply, rsi, &tt_merge
     invoke mk_lbl, rsi, &s_empty, ID_LBL_INFO
     invoke rich_create, rsi, ID_RL
     mov [r15+MG_HL], rax
-    invoke SendMessageW, rax, EM_SETREADONLY, 1, 0
+    invoke SetWindowSubclass, rax, &mg_rich_proc, 1, r15
+    invoke SendMessageW, [r15+MG_HL], EM_SETREADONLY, 1, 0
     invoke rich_create, rsi, ID_RO
     mov [r15+MG_HO], rax
-    invoke SendMessageW, rax, EM_SETREADONLY, 1, 0
+    invoke SetWindowSubclass, rax, &mg_rich_proc, 1, r15
+    invoke SendMessageW, [r15+MG_HO], EM_SETREADONLY, 1, 0
     invoke rich_create, rsi, ID_RR
     mov [r15+MG_HR], rax
-    invoke SendMessageW, rax, EM_SETREADONLY, 1, 0
+    invoke SetWindowSubclass, rax, &mg_rich_proc, 1, r15
+    invoke SendMessageW, [r15+MG_HR], EM_SETREADONLY, 1, 0
     invoke rich_create, rsi, ID_RM
     mov [r15+MG_HM], rax
     invoke pb_load, rsi, r14
@@ -788,6 +792,8 @@ mg_proc:
     je .b_opt
     cmp ebx, ID_MG_SCRL
     je .b_scrl
+    cmp ebx, ID_MG_HSCRL
+    je .b_hscrl
     jmp .def
 .b_opt:
     cmp qword [r15+MG_PRIS], 0
@@ -795,53 +801,28 @@ mg_proc:
     invoke mg_merge, rsi, r15, r14
     jmp .zero
 .b_scrl:
-    invoke get_chk, rsi, ID_MG_SCRL
-    test eax, eax
-    jz .zero
-    mov rdi, [r15+MG_HL]
-    jmp .sync_from
+    invoke mg_sync_vscroll, rsi, r15, [r15+MG_HL]
+    jmp .zero
+.b_hscrl:
+    invoke mg_sync_hscroll, rsi, r15, [r15+MG_HL]
+    jmp .zero
 .rich:
-    cmp ebp, EN_VSCROLL
-    jne .zero
-    cmp qword [r15+MG_GUARD], 0
-    jne .zero
-    invoke get_chk, rsi, ID_MG_SCRL
-    test eax, eax
-    jz .zero
     mov rdi, [r15+MG_HL]
     cmp ebx, ID_RL
-    je .sync_from
+    je .rside
     mov rdi, [r15+MG_HO]
     cmp ebx, ID_RO
-    je .sync_from
+    je .rside
     mov rdi, [r15+MG_HR]
-.sync_from:
-    invoke SendMessageW, rdi, EM_GETFIRSTVISIBLELINE, 0, 0
-    mov ebp, eax
-    mov qword [r15+MG_GUARD], 1
-    xor ebx, ebx
-.sync_l:
-    cmp ebx, 3
-    jae .sync_d
-    mov r12, [r15+MG_HL+rbx*8]
-    cmp r12, rdi
-    je .sync_n
-    cmp ebx, 1
-    jne .sync_go
-    cmp qword [r15+MG_THREE], 0
-    je .sync_n
-.sync_go:
-    invoke SendMessageW, r12, EM_GETFIRSTVISIBLELINE, 0, 0
-    mov ecx, ebp
-    sub ecx, eax
-    jz .sync_n
-    movsxd r9, ecx
-    invoke SendMessageW, r12, EM_LINESCROLL, 0, r9
-.sync_n:
-    inc ebx
-    jmp .sync_l
-.sync_d:
-    mov qword [r15+MG_GUARD], 0
+.rside:
+    cmp ebp, 0x0601                  ; EN_HSCROLL
+    je .rhscroll
+    cmp ebp, EN_VSCROLL
+    jne .zero
+    invoke mg_sync_vscroll, rsi, r15, rdi
+    jmp .zero
+.rhscroll:
+    invoke mg_sync_hscroll, rsi, r15, rdi
     jmp .zero
 .browse:
     invoke pb_command, rsi, rbx, 0
@@ -943,7 +924,8 @@ WSTR tt_merge_8, "병합 결과를 워드 파일(.docx)로 저장합니다"
 WSTR tt_merge_case, "병합 비교 시 대소문자 차이를 무시합니다"
 WSTR tt_merge_spc, "병합 비교 시 줄 안의 공백 차이를 무시합니다"
 WSTR tt_merge_trim, "병합 비교 시 줄 앞뒤의 공백 차이를 무시합니다"
-WSTR tt_merge_scrl, "위쪽 입력 창들을 함께 스크롤합니다"
+WSTR tt_merge_scrl, "위쪽 입력 창들의 위아래(수직) 스크롤을 동기화합니다"
+WSTR tt_merge_hscrl, "위쪽 입력 창들의 좌우(가로) 스크롤을 동기화합니다"
 align 8
 tt_merge:
     dq ID_EDIT_C, tt_merge_0
@@ -960,5 +942,113 @@ tt_merge:
     dq ID_MG_SPC, tt_merge_spc
     dq ID_MG_TRIM, tt_merge_trim
     dq ID_MG_SCRL, tt_merge_scrl
+    dq ID_MG_HSCRL, tt_merge_hscrl
     dq 0, 0
 section .text
+
+; mg_sync_vscroll(parent, mg, src_hwnd)
+mg_sync_vscroll:
+    PROLOG 96
+    mov rsi, rcx
+    mov r15, rdx
+    mov rdi, r8
+    cmp qword [r15+MG_GUARD], 0
+    jne .d
+    invoke get_chk, rsi, ID_MG_SCRL
+    test eax, eax
+    jz .d
+    invoke SendMessageW, rdi, EM_GETFIRSTVISIBLELINE, 0, 0
+    mov ebp, eax
+    mov qword [r15+MG_GUARD], 1
+    xor ebx, ebx
+.l:
+    cmp ebx, 3
+    jae .fin
+    mov r12, [r15+MG_HL+rbx*8]
+    cmp r12, rdi
+    je .n
+    cmp ebx, 1
+    jne .go
+    cmp qword [r15+MG_THREE], 0
+    je .n
+.go:
+    invoke SendMessageW, r12, EM_GETFIRSTVISIBLELINE, 0, 0
+    mov ecx, ebp
+    sub ecx, eax
+    jz .n
+    movsxd r9, ecx
+    invoke SendMessageW, r12, EM_LINESCROLL, 0, r9
+.n:
+    inc ebx
+    jmp .l
+.fin:
+    mov qword [r15+MG_GUARD], 0
+.d:
+    EPILOG 96
+
+; mg_sync_hscroll(parent, mg, src_hwnd)
+mg_sync_hscroll:
+    PROLOG 128
+    mov rsi, rcx
+    mov r15, rdx
+    mov rdi, r8
+    cmp qword [r15+MG_GUARD], 0
+    jne .d
+    invoke get_chk, rsi, ID_MG_HSCRL
+    test eax, eax
+    jz .d
+    invoke SendMessageW, rdi, 0x04DD, 0, &rsp+96   ; EM_GETSCROLLPOS src
+    mov ebp, [rsp+96]                              ; src.x
+    mov qword [r15+MG_GUARD], 1
+    xor ebx, ebx
+.l:
+    cmp ebx, 3
+    jae .fin
+    mov r12, [r15+MG_HL+rbx*8]
+    cmp r12, rdi
+    je .n
+    cmp ebx, 1
+    jne .go
+    cmp qword [r15+MG_THREE], 0
+    je .n
+.go:
+    invoke SendMessageW, r12, 0x04DD, 0, &rsp+104  ; EM_GETSCROLLPOS dst
+    cmp ebp, [rsp+104]
+    je .n
+    mov [rsp+104], ebp                             ; preserve dst.y
+    invoke SendMessageW, r12, 0x04DE, 0, &rsp+104  ; EM_SETSCROLLPOS dst
+.n:
+    inc ebx
+    jmp .l
+.fin:
+    mov qword [r15+MG_GUARD], 0
+.d:
+    EPILOG 128
+
+; mg_rich_proc(hwnd, msg, wParam, lParam, uIdSubclass, dwRefData=mg)
+mg_rich_proc:
+    PROLOG 96
+    mov rbx, rcx
+    mov esi, edx
+    mov r14, [rsp+96+120]
+    invoke DefSubclassProc, rbx, rsi, r8, r9
+    mov r12, rax
+    cmp esi, 0x0114                  ; WM_HSCROLL
+    je .h
+    cmp esi, 0x020E                  ; WM_MOUSEHWHEEL
+    je .h
+    cmp esi, 0x0115                  ; WM_VSCROLL
+    je .v
+    cmp esi, 0x020A                  ; WM_MOUSEWHEEL
+    je .v
+    jmp .d
+.h:
+    invoke GetParent, rbx
+    invoke mg_sync_hscroll, rax, r14, rbx
+    jmp .d
+.v:
+    invoke GetParent, rbx
+    invoke mg_sync_vscroll, rax, r14, rbx
+.d:
+    mov rax, r12
+    EPILOG 96

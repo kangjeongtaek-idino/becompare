@@ -151,6 +151,8 @@ extern g_batch, g_rep_path, g_exitcode, g_hframe, g_snap_path
 %define ID_PV_UNI    201
 %define ID_PV_SET    202
 %define ID_BTN_PVTOG 203             ; shows / hides the preview
+%define ID_PV_SCRL   204
+%define ID_PV_HSCRL  205
 %define EF_ACTSH     26              ; bits 26..28 of E_FLAGS: the action chosen in the middle column
 %define DI_IMAGE     60
 %define CD_RC        40
