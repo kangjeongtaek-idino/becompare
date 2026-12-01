@@ -26,7 +26,8 @@ extern vt_enum, vt_free, zip_open, snap_open, zip_extract, crc32_update, GetTemp
 extern vt_safe_name
 extern rm_is_url, rm_open, rm_close, rm_list, rm_list_free, rm_get, rm_precise, rm_error, rm_want
 extern g_hinst, g_font, g_dark, th_bg, th_fg, th_panel, th_diff, th_lonly, th_ronly, th_type, th_same
-extern th_panelbrush, th_bgbrush
+extern th_panelbrush, th_bgbrush, th_card_border, th_accent
+extern CreateSolidBrush, DeleteObject, RedrawWindow
 extern mk, reg_class, scl, set_status, msgbox, browse_save
 extern lv_dark_header, theme_checks, mk_btn, mk_chk, mk_lbl, mk_edit, get_chk, ctl_color, pb_create, pb_layout, pb_load, pb_collect, pb_command
 extern GetWindowTextLengthW, excl_match2, tip_add, ShowWindow, CharLowerBuffW, CharLowerW, g_iconfont
@@ -451,6 +452,8 @@ enum_dir:
     je .virt
     cmp qword [r12+F_KIND+rbp*8], 2
     je .ftp
+    cmp word [r13], 0
+    je .done
     cmp word [r14], 0
     jne .rel
     invoke _snwprintf, &rsp+L_PAT, 1100, &f_star1, r13

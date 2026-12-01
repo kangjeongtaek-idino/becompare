@@ -6,8 +6,12 @@
 extern GetDlgItem, MoveWindow, SendMessageW, SetWindowTextW, GetWindowTextW
 extern SetTextColor, SetBkColor, SetBkMode, CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu, GetWindowRect
 extern memset
-extern mk, scl, browse_folder, browse_open, g_iconfont, g_hinst, CreateWindowExW, GetParent, GetWindowLongPtrW, PostMessageW
+extern mk, scl, browse_folder, browse_open, g_iconfont, g_font, g_hinst, CreateWindowExW, GetParent, GetWindowLongPtrW, PostMessageW
 extern th_bg, th_fg, th_panel, th_bgbrush, th_panelbrush
+extern th_card_bg, th_card_border, th_accent, th_same, g_dark
+extern SetWindowSubclass, DefSubclassProc, BeginPaint, EndPaint, FillRect, RoundRect
+extern CreateSolidBrush, CreatePen, SelectObject, DeleteObject, GetClientRect, DrawTextW
+extern GetDlgCtrlID, IsWindowEnabled, InvalidateRect, TrackMouseEvent
 
 global mk_icon, tip_add, glyph_swap, icon_set, tips_apply
 global g_base, g_edit, g_run
@@ -50,12 +54,243 @@ ctl_color:
     mov rax, [th_panelbrush]
     EPILOG 64
 
+; ij_btn_paint(hwnd, hdc, state)
+; Draws IntelliJ New UI style buttons:
+; - ID_COMPARE (105): Primary JetBrains Blue rounded button
+; - Icon buttons (font == g_iconfont): Flat borderless, rounded hover/pressed highlight
+; - Secondary text buttons: Clean outlined rounded rect (th_card_bg + th_card_border)
+ij_btn_paint:
+    PROLOG 384
+    mov rbx, rcx
+    mov rsi, rdx
+    mov r12d, r8d                    ; state (bit 0 = hover, bit 1 = pressed)
+    lea rdi, [rsp+96]                ; rc (16)
+    invoke GetClientRect, rbx, rdi
+    invoke FillRect, rsi, rdi, [th_panelbrush]
+    invoke IsWindowEnabled, rbx
+    mov r13d, eax                    ; enabled (0/1)
+    invoke SendMessageW, rbx, 0x0031, 0, 0 ; WM_GETFONT
+    mov r14, rax                     ; font
+    test r14, r14
+    jnz .fok
+    mov r14, [g_font]
+.fok:
+    invoke GetDlgCtrlID, rbx
+    cmp eax, ID_COMPARE
+    je .primary
+    cmp r14, [g_iconfont]
+    je .icon_btn
+
+    ; ---- secondary text button
+    mov ecx, [th_card_bg]
+    mov edx, [th_card_border]
+    test r12d, 2
+    jz .sec_nhov
+    mov ecx, 0xD5D1CE
+    cmp qword [g_dark], 0
+    je .sec_draw
+    mov ecx, 0x4A4543
+    jmp .sec_draw
+.sec_nhov:
+    test r12d, 1
+    jz .sec_draw
+    mov ecx, 0xEBE8E6
+    mov edx, [th_accent]
+    cmp qword [g_dark], 0
+    je .sec_draw
+    mov ecx, 0x3D3936
+    jmp .sec_draw
+.sec_draw:
+    call .draw_round
+    mov ecx, [th_fg]
+    test r13d, r13d
+    jnz .text
+    mov ecx, [th_same]
+    jmp .text
+
+.icon_btn:
+    test r12d, 3
+    jz .icon_txt
+    mov ecx, 0xE5E1DF
+    cmp qword [g_dark], 0
+    je .ic_d
+    mov ecx, 0x403B39
+.ic_d:
+    test r12d, 2
+    jz .ic_b
+    mov ecx, 0xD5D1CE
+    cmp qword [g_dark], 0
+    je .ic_b
+    mov ecx, 0x4B4644
+.ic_b:
+    mov edx, ecx
+    call .draw_round
+.icon_txt:
+    mov ecx, [th_fg]
+    test r13d, r13d
+    jnz .text
+    mov ecx, [th_same]
+    jmp .text
+
+.primary:
+    mov ecx, [th_accent]
+    test r12d, 2
+    jz .pri_nhov
+    mov ecx, 0xC0541F
+    cmp qword [g_dark], 0
+    je .pri_d
+    mov ecx, 0xD46E3C
+    jmp .pri_d
+.pri_nhov:
+    test r12d, 1
+    jz .pri_d
+    mov ecx, 0xD86228
+    cmp qword [g_dark], 0
+    je .pri_d
+    mov ecx, 0xE87C48
+.pri_d:
+    mov edx, ecx
+    call .draw_round
+    mov ecx, 0xFFFFFF
+    test r13d, r13d
+    jnz .text
+    mov ecx, 0xD0D0D0
+
+.text:
+    mov ebp, ecx
+    invoke SetTextColor, rsi, rbp
+    invoke SetBkMode, rsi, 1         ; TRANSPARENT
+    invoke SelectObject, rsi, r14
+    mov r15, rax
+    mov word [rsp+128], 0
+    invoke GetWindowTextW, rbx, &rsp+128, 120
+    test eax, eax
+    jz .notxt
+    invoke DrawTextW, rsi, &rsp+128, rax, rdi, 0x825 ; DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX
+.notxt:
+    invoke SelectObject, rsi, r15
+    EPILOG 384
+
+.draw_round:
+    ; ecx = fill color, edx = border color (uses rsi=hdc, rdi=rc_ptr)
+    mov r10d, ecx
+    mov r11d, edx
+    invoke ij_draw_round, rsi, rdi, r10, r11
+    ret
+
+; ij_draw_round(hdc, rc_ptr, fill_color, border_color)
+ij_draw_round:
+    PROLOG 96
+    mov rbx, rcx                     ; hdc
+    mov rsi, rdx                     ; rc
+    mov r12d, r8d                    ; fill
+    mov r13d, r9d                    ; border
+    invoke CreateSolidBrush, r12
+    mov r14, rax                     ; hbrush
+    invoke CreatePen, 0, 1, r13
+    mov r15, rax                     ; hpen
+    invoke SelectObject, rbx, r14
+    mov [rsp+64], rax                ; old brush
+    invoke SelectObject, rbx, r15
+    mov [rsp+72], rax                ; old pen
+    mov ecx, 6
+    call scl
+    mov r12d, eax                    ; radius
+    mov r10d, [rsi+8]
+    mov r11d, [rsi+12]
+    invoke RoundRect, rbx, #[rsi], #[rsi+4], r10, r11, r12, r12
+    invoke SelectObject, rbx, [rsp+72]
+    invoke SelectObject, rbx, [rsp+64]
+    invoke DeleteObject, r15
+    invoke DeleteObject, r14
+    EPILOG 96
+
+; ij_btn_proc(hwnd, msg, wParam, lParam, uIdSubclass, dwRefData)
+ij_btn_proc:
+    PROLOG 192
+    mov rbx, rcx
+    mov esi, edx
+    mov rdi, r8
+    mov r12, r9
+    mov r13, [rsp+192+120]           ; dwRefData (state)
+    cmp esi, 0x0014                  ; WM_ERASEBKGND
+    je .erase
+    cmp esi, 0x000F                  ; WM_PAINT
+    je .paint
+    cmp esi, 0x0318                  ; WM_PRINTCLIENT
+    je .print
+    cmp esi, 0x0200                  ; WM_MOUSEMOVE
+    je .mmove
+    cmp esi, 0x02A3                  ; WM_MOUSELEAVE
+    je .mleave
+    cmp esi, 0x0201                  ; WM_LBUTTONDOWN
+    je .ldown
+    cmp esi, 0x0202                  ; WM_LBUTTONUP
+    je .lup
+    cmp esi, 0x0007                  ; WM_SETFOCUS
+    je .inv
+    cmp esi, 0x0008                  ; WM_KILLFOCUS
+    je .inv
+.def:
+    invoke DefSubclassProc, rbx, rsi, rdi, r12
+    EPILOG 192
+.erase:
+    mov eax, 1
+    EPILOG 192
+.paint:
+    invoke BeginPaint, rbx, &rsp+96
+    mov r14, rax
+    invoke ij_btn_paint, rbx, r14, r13
+    invoke EndPaint, rbx, &rsp+96
+    xor eax, eax
+    EPILOG 192
+.print:
+    invoke ij_btn_paint, rbx, rdi, r13
+    xor eax, eax
+    EPILOG 192
+.mmove:
+    test r13d, 1
+    jnz .def
+    or r13d, 1
+    invoke SetWindowSubclass, rbx, &ij_btn_proc, 2, r13
+    mov dword [rsp+96], 24
+    mov dword [rsp+100], 2           ; TME_LEAVE
+    mov [rsp+104], rbx
+    mov dword [rsp+112], 0
+    invoke TrackMouseEvent, &rsp+96
+    invoke InvalidateRect, rbx, 0, 0
+    jmp .def
+.mleave:
+    and r13d, ~3
+    invoke SetWindowSubclass, rbx, &ij_btn_proc, 2, r13
+    invoke InvalidateRect, rbx, 0, 0
+    jmp .def
+.ldown:
+    or r13d, 2
+    invoke SetWindowSubclass, rbx, &ij_btn_proc, 2, r13
+    invoke InvalidateRect, rbx, 0, 0
+    jmp .def
+.lup:
+    and r13d, ~2
+    invoke SetWindowSubclass, rbx, &ij_btn_proc, 2, r13
+    invoke InvalidateRect, rbx, 0, 0
+    jmp .def
+.inv:
+    invoke InvalidateRect, rbx, 0, 0
+    jmp .def
+
 ; mk_btn(parent, text, id)
 mk_btn:
     PROLOG 64
     mov rsi, rdx
     mov rdi, r8
     invoke mk, rcx, &cn_button, rsi, WS_TABSTOP, rdi
+    mov rbx, rax
+    test rax, rax
+    jz .d
+    invoke SetWindowSubclass, rbx, &ij_btn_proc, 2, 0
+.d:
+    mov rax, rbx
     EPILOG 64
 
 ; mk_lbl(parent, text, id)
@@ -76,6 +311,7 @@ mk_icon:
     test rax, rax
     jz .d
     invoke SendMessageW, rbx, WM_SETFONT, [g_iconfont], 1
+    invoke SetWindowSubclass, rbx, &ij_btn_proc, 2, 0
 .d:
     mov rax, rbx
     EPILOG 64
@@ -302,6 +538,27 @@ pb_command:
     test eax, eax
     jz .done
     invoke SetWindowTextW, rdi, r14
+    invoke GetWindowLongPtrW, rsi, GWLP_USERDATA
+    test rax, rax
+    jz .done
+    mov r15, [rax+SS_TYPE]
+    invoke GetDlgItem, rsi, ID_EDIT_A
+    invoke GetWindowTextW, rax, &rsp+96, 519
+    invoke GetDlgItem, rsi, ID_EDIT_B
+    invoke GetWindowTextW, rax, &rsp+1144, 519
+    cmp word [rsp+96], 0
+    je .chk_one
+    cmp word [rsp+1144], 0
+    je .chk_one
+    invoke PostMessageW, rsi, WM_COMMAND, ID_COMPARE, 0
+    jmp .done
+.chk_one:
+    cmp r15, T_FOLDER
+    je .run_one
+    cmp r15, T_TEXT
+    jne .done
+.run_one:
+    invoke PostMessageW, rsi, WM_COMMAND, ID_COMPARE, 0
 .done:
     mov eax, 1
     EPILOG 2304

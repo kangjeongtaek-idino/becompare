@@ -10,7 +10,7 @@ extern fs_take_conflict
 extern SHBrowseForFolderW, SHGetPathFromIDListW, CoTaskMemFree
 extern MonitorFromWindow, GetMonitorInfoW, GetWindowRect, SetWindowPos, GetWindow
 extern wcslen, wcscpy, memset, malloc, _snwprintf, wcscmp
-extern GetDpiForSystem
+extern GetDpiForSystem, SetWindowTheme
 
 global g_iconfont
 extern settings_font, settings_colors
@@ -32,6 +32,8 @@ WSTR s_appname, "BeCompare"
 WSTR s_segoe, "Segoe UI"
 WSTR s_consolas, "Consolas"
 WSTR s_mdl2, "Segoe MDL2 Assets"
+WSTR s_dark_expl, "DarkMode_Explorer"
+WSTR s_expl, "Explorer"
 filter_all: dw __utf16__("모든 파일 (*.*)"), 0, __utf16__("*.*"), 0, 0
 
 section .bss
@@ -310,14 +312,14 @@ theme_set:
     test rbx, rbx
     jnz .dark
     mov dword [th_bg], 0xFFFFFF
-    mov dword [th_fg], 0x303030
-    mov dword [th_panel], 0xF8F8F8
+    mov dword [th_fg], 0x302D2B              ; IntelliJ New UI Light text #2B2D30
+    mov dword [th_panel], 0xFAF8F7           ; IntelliJ New UI Light chrome #F7F8FA
     mov dword [th_diff], 0xFAEEDD
     mov dword [th_lonly], 0xE4F2E3
     mov dword [th_ronly], 0xF8EADB
     mov dword [th_type], 0xD7F2FF
-    mov dword [th_same], 0x757575
-    mov dword [th_hl], 0xE47735
+    mov dword [th_same], 0x7E706C            ; IntelliJ Light secondary text #6C707E
+    mov dword [th_hl], 0xF07435              ; JetBrains Blue #3574F0
     mov dword [th_conf], 0xD7D7FA
     mov dword [th_tc_mod], 0xF9E8DC          ; IntelliJ light: modified #DCE8F9
     mov dword [th_tc_modin], 0xF0C7A9        ;   inline change #A9C7F0
@@ -328,21 +330,21 @@ theme_set:
     mov dword [th_tc_delb], 0xA0A0A0
     mov dword [th_tc_gap], 0xF2F0EE          ;   empty side of a changed block #EEF0F2
     mov dword [th_card_bg], 0xFFFFFF
-    mov dword [th_card_border], 0xDEDEDE
-    mov dword [th_card_hover_bg], 0xFCFAF8
-    mov dword [th_card_hover_border], 0xB8A394
-    mov dword [th_accent], 0xE47735
+    mov dword [th_card_border], 0xF0ECEB     ; IntelliJ New UI Light border #EBECF0
+    mov dword [th_card_hover_bg], 0xFFF3ED   ; Subtle JetBrains Blue tint #EDF3FF
+    mov dword [th_card_hover_border], 0xF07435 ; JetBrains Blue #3574F0
+    mov dword [th_accent], 0xF07435          ; JetBrains Blue #3574F0
     jmp .brushes
 .dark:
-    mov dword [th_bg], 0x22201E
-    mov dword [th_fg], 0xD4D1CD
-    mov dword [th_panel], 0x302D2B
+    mov dword [th_bg], 0x221F1E              ; IntelliJ New UI Dark editor #1E1F22
+    mov dword [th_fg], 0xC4BEBC              ; IntelliJ New UI Dark text #BCBEC4
+    mov dword [th_panel], 0x302D2B           ; IntelliJ New UI Dark chrome #2B2D30
     mov dword [th_diff], 0x4E3A2B
     mov dword [th_lonly], 0x34432C
     mov dword [th_ronly], 0x4D3D2E
     mov dword [th_type], 0x30444E
-    mov dword [th_same], 0x96928C
-    mov dword [th_hl], 0xD69858
+    mov dword [th_same], 0x918A86            ; IntelliJ Dark secondary text #868A91
+    mov dword [th_hl], 0xF78A54              ; JetBrains Dark Blue #548AF7
     mov dword [th_conf], 0x3F3559
     mov dword [th_tc_mod], 0x4E3A2B          ; IntelliJ dark: modified #2B3A4E
     mov dword [th_tc_modin], 0x7A573D        ;   inline change #3D577A
@@ -352,11 +354,11 @@ theme_set:
     mov dword [th_tc_insb], 0x5E9A4E
     mov dword [th_tc_delb], 0x857F7B
     mov dword [th_tc_gap], 0x1B1816          ;   empty side #16181B
-    mov dword [th_card_bg], 0x302D2B
-    mov dword [th_card_border], 0x464341
-    mov dword [th_card_hover_bg], 0x393634
-    mov dword [th_card_hover_border], 0xD69858
-    mov dword [th_accent], 0xD69858
+    mov dword [th_card_bg], 0x302D2B         ; IntelliJ New UI Dark card #2B2D30
+    mov dword [th_card_border], 0x403B39     ; IntelliJ New UI Dark border #393B40
+    mov dword [th_card_hover_bg], 0x42362E   ; Subtle dark blue hover #2E3642
+    mov dword [th_card_hover_border], 0xF78A54 ; JetBrains Dark Blue #548AF7
+    mov dword [th_accent], 0xF78A54          ; JetBrains Dark Blue #548AF7
 .brushes:
     call settings_colors
     mov rcx, [th_bgbrush]
@@ -587,6 +589,13 @@ browse_open_as:
     invoke GetOpenFileNameW, rdi
     EPILOG 320
 
-; set_ctl_theme: stub hook for per-control theming (rcx = hwnd)
+; set_ctl_theme: apply DarkMode_Explorer / Explorer to native controls (rcx = hwnd)
 set_ctl_theme:
-    ret
+    PROLOG 64
+    lea rdx, [s_expl]
+    cmp qword [g_dark], 0
+    je .go
+    lea rdx, [s_dark_expl]
+.go:
+    invoke SetWindowTheme, rcx, rdx, 0
+    EPILOG 64

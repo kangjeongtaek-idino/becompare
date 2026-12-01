@@ -23,9 +23,10 @@ extern CreateFileW, WriteFile, CloseHandle, DeleteFileW
 extern cfg_prepare
 extern co_changes_init, co_changes_message
 extern g_hinst, g_hframe, g_htab, g_hstatus, g_font, g_dpi, g_dark
-extern th_panelbrush
-extern SelectObject, SetTextColor, SetBkMode, DrawTextW, g_iconfont
+extern th_panelbrush, th_bg, th_fg, th_panel, th_same, th_accent, th_card_border, th_bgbrush
+extern SelectObject, SetTextColor, SetBkMode, DrawTextW, g_iconfont, g_fontb
 extern SetWindowSubclass, DefSubclassProc, GetDC, ReleaseDC
+extern BeginPaint, EndPaint, CreateSolidBrush, CreatePen, DeleteObject, MoveToEx, LineTo
 extern g_mem_batch
 extern mk, reg_class, scl, set_status, msgbox, browse_open_as, browse_save_as
 extern theme_set, fonts_init, s_appname
@@ -364,13 +365,19 @@ WinMain:
     mov rax, [g_exitcode]
     EPILOG 256
 
-; theme_apply_title(hwnd): dark title bar attribute
+; theme_apply_title(hwnd): dark title bar attribute + seamless IntelliJ caption/border color
 theme_apply_title:
     PROLOG 96
     mov rbx, rcx
     mov eax, [g_dark]
-    mov [rsp+96-16], eax
+    mov [rsp+80], eax
     invoke DwmSetWindowAttribute, rbx, 20, &rsp+80, 4
+    mov eax, [th_panel]
+    mov [rsp+80], eax
+    invoke DwmSetWindowAttribute, rbx, 35, &rsp+80, 4
+    mov eax, [th_card_border]
+    mov [rsp+80], eax
+    invoke DwmSetWindowAttribute, rbx, 34, &rsp+80, 4
     EPILOG 96
 
 ; Resolve offline help relative to the executable, independent of the working directory.
@@ -1868,6 +1875,200 @@ parse_cmdline:
 .d:
     EPILOG 160
 
+; IntelliJ-style flat tab bar with JetBrains Blue bottom active indicator
+; tab_paint(hwnd, hdc)
+tab_paint:
+    PROLOG 704
+    mov rbx, rcx                     ; hwnd
+    mov rsi, rdx                     ; hdc
+    lea rdi, [rsp+96]                ; client rect (16)
+    invoke GetClientRect, rbx, rdi
+    invoke FillRect, rsi, rdi, [th_panelbrush]
+    ; 1px bottom border line
+    invoke CreatePen, 0, 1, #[th_card_border]
+    mov r12, rax
+    invoke SelectObject, rsi, r12
+    mov r13, rax
+    mov eax, [rdi+12]
+    dec eax
+    invoke MoveToEx, rsi, 0, rax, 0
+    mov eax, [rdi+12]
+    dec eax
+    invoke LineTo, rsi, #[rdi+8], rax
+    invoke SelectObject, rsi, r13
+    invoke DeleteObject, r12
+
+    invoke SendMessageW, rbx, 0x1304, 0, 0 ; TCM_GETITEMCOUNT
+    mov r12d, eax
+    invoke SendMessageW, rbx, 0x130B, 0, 0 ; TCM_GETCURSEL
+    mov r13d, eax
+    invoke CreateSolidBrush, #[th_accent]
+    mov [rsp+112], rax               ; accent brush
+    xor r14d, r14d                   ; index
+.loop:
+    cmp r14d, r12d
+    jge .done
+    lea r15, [rsp+128]               ; item rect (16)
+    invoke SendMessageW, rbx, 0x130A, r14, r15 ; TCM_GETITEMRECT
+    test eax, eax
+    jz .next
+    ; get item text
+    lea rcx, [rsp+144]               ; TCITEMW (40)
+    mov dword [rcx], 1               ; TCIF_TEXT
+    lea rax, [rsp+192]               ; wchar[200]
+    mov [rcx+16], rax
+    mov dword [rcx+24], 200
+    mov word [rax], 0
+    invoke SendMessageW, rbx, 0x133C, r14, &rsp+144 ; TCM_GETITEMW
+    cmp r14d, r13d
+    jne .inact
+    ; active tab: th_bg background + 3px bottom accent bar
+    invoke FillRect, rsi, r15, [th_bgbrush]
+    mov eax, [r15]
+    mov [rsp+600], eax
+    mov eax, [r15+8]
+    mov [rsp+608], eax
+    mov ecx, 3
+    call scl
+    mov edx, [r15+12]
+    mov [rsp+612], edx
+    sub edx, eax
+    mov [rsp+604], edx
+    invoke FillRect, rsi, &rsp+600, [rsp+112]
+    invoke SetTextColor, rsi, #[th_fg]
+    invoke SelectObject, rsi, [g_fontb]
+    jmp .drawtxt
+.inact:
+    invoke SetTextColor, rsi, #[th_same]
+    invoke SelectObject, rsi, [g_font]
+.drawtxt:
+    mov [rsp+120], rax               ; old font
+    invoke SetBkMode, rsi, 1         ; TRANSPARENT
+    invoke DrawTextW, rsi, &rsp+192, -1, r15, 0x825 ; DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX
+    invoke SelectObject, rsi, [rsp+120]
+.next:
+    inc r14d
+    jmp .loop
+.done:
+    invoke DeleteObject, [rsp+112]
+    EPILOG 704
+
+tab_subclass_proc:
+    PROLOG 160
+    mov rbx, rcx
+    mov esi, edx
+    mov rdi, r8
+    mov r12, r9
+    cmp esi, 0x0014                  ; WM_ERASEBKGND
+    je .erase
+    cmp esi, 0x000F                  ; WM_PAINT
+    je .paint
+    cmp esi, 0x0318                  ; WM_PRINTCLIENT
+    je .print
+    invoke DefSubclassProc, rbx, rsi, rdi, r12
+    EPILOG 160
+.erase:
+    mov eax, 1
+    EPILOG 160
+.paint:
+    invoke BeginPaint, rbx, &rsp+96
+    invoke tab_paint, rbx, rax
+    invoke EndPaint, rbx, &rsp+96
+    xor eax, eax
+    EPILOG 160
+.print:
+    invoke tab_paint, rbx, rdi
+    xor eax, eax
+    EPILOG 160
+
+; IntelliJ-style flat status bar
+status_paint:
+    PROLOG 704
+    mov rbx, rcx                     ; hwnd
+    mov rsi, rdx                     ; hdc
+    lea rdi, [rsp+96]                ; client rect (16)
+    invoke GetClientRect, rbx, rdi
+    invoke FillRect, rsi, rdi, [th_panelbrush]
+    ; 1px top border line
+    invoke CreatePen, 0, 1, #[th_card_border]
+    mov r12, rax
+    invoke SelectObject, rsi, r12
+    mov r13, rax
+    invoke MoveToEx, rsi, 0, 0, 0
+    invoke LineTo, rsi, #[rdi+8], 0
+    invoke SelectObject, rsi, r13
+    invoke DeleteObject, r12
+
+    invoke SendMessageW, rbx, 0x0406, 0, 0 ; SB_GETPARTS
+    mov r12d, eax
+    test r12d, r12d
+    jle .done
+    cmp r12d, 8
+    jle .cntok
+    mov r12d, 8
+.cntok:
+    invoke SelectObject, rsi, [g_font]
+    mov [rsp+120], rax
+    invoke SetTextColor, rsi, #[th_same]
+    invoke SetBkMode, rsi, 1         ; TRANSPARENT
+    xor r14d, r14d
+.loop:
+    cmp r14d, r12d
+    jge .fin
+    lea r15, [rsp+128]               ; part rect (16)
+    invoke SendMessageW, rbx, 0x040A, r14, r15 ; SB_GETRECT
+    test eax, eax
+    jz .next
+    mov ecx, 8
+    call scl
+    add [r15], eax
+    mov word [rsp+160], 0
+    invoke SendMessageW, rbx, 0x040C, r14, 0 ; SB_GETTEXTLENGTHW
+    and eax, 0xFFFF
+    test eax, eax
+    jz .next
+    cmp eax, 240
+    jl .tok
+    mov eax, 240
+.tok:
+    invoke SendMessageW, rbx, 0x040D, r14, &rsp+160 ; SB_GETTEXTW
+    invoke DrawTextW, rsi, &rsp+160, -1, r15, 0x8824 ; DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS
+.next:
+    inc r14d
+    jmp .loop
+.fin:
+    invoke SelectObject, rsi, [rsp+120]
+.done:
+    EPILOG 704
+
+status_subclass_proc:
+    PROLOG 160
+    mov rbx, rcx
+    mov esi, edx
+    mov rdi, r8
+    mov r12, r9
+    cmp esi, 0x0014                  ; WM_ERASEBKGND
+    je .erase
+    cmp esi, 0x000F                  ; WM_PAINT
+    je .paint
+    cmp esi, 0x0318                  ; WM_PRINTCLIENT
+    je .print
+    invoke DefSubclassProc, rbx, rsi, rdi, r12
+    EPILOG 160
+.erase:
+    mov eax, 1
+    EPILOG 160
+.paint:
+    invoke BeginPaint, rbx, &rsp+96
+    invoke status_paint, rbx, rax
+    invoke EndPaint, rbx, &rsp+96
+    xor eax, eax
+    EPILOG 160
+.print:
+    invoke status_paint, rbx, rdi
+    xor eax, eax
+    EPILOG 160
+
 ; Preserve the native button's complete painting; overlay only the red power glyph.
 ; WM_PRINTCLIENT follows the same path so previews and pixel checks match the UI.
 exit_button_proc:
@@ -1951,8 +2152,10 @@ frame_proc:
     mov [g_hframe], rsi
     invoke mk, rsi, &cn_tab, 0, WS_CLIPSIBLINGS|TCS_FOCUSNEVER, 1
     mov [g_htab], rax
+    invoke SetWindowSubclass, rax, &tab_subclass_proc, 1, 0
     invoke mk, rsi, &cn_status, &s_ready, SBARS_SIZEGRIP, 2
     mov [g_hstatus], rax
+    invoke SetWindowSubclass, rax, &status_subclass_proc, 1, 0
     ; close-tab and exit buttons at the right end of the tab row; their ids are the menu commands
     invoke mk_btn, rsi, &s_nolabel, IDM_CLOSE_TAB
     invoke icon_set, rsi, IDM_CLOSE_TAB, &g_tabclose, &s_tip_tabclose

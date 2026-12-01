@@ -2629,7 +2629,7 @@ fold_layout:
     add eax, r13d
     mov r12d, eax                    ; y of the strip
     mov [rcx+F_SPY], rax
-    mov ecx, 6
+    mov ecx, 8
     call scl
     mov ebx, eax                     ; its height
     mov rcx, [rsp+184]
@@ -2921,17 +2921,53 @@ fold_proc:
     invoke GetWindowLongPtrW, rsi, GWLP_USERDATA
     test rax, rax
     jz .erdone
-    mov rax, [rax+SS_DATA]
-    test rax, rax
+    mov rbx, [rax+SS_DATA]
+    test rbx, rbx
     jz .erdone
-    cmp qword [rax+F_SPH], 0
+    cmp qword [rbx+F_SPH], 0
     je .erdone
-    mov ecx, [rax+F_SPY]
-    add ecx, 2
-    mov [rsp+100], ecx               ; a thin bar in the middle of the strip
-    add ecx, 2
+    ; 1px top & bottom border lines across the splitter strip
+    invoke CreateSolidBrush, #[th_card_border]
+    mov r14, rax
+    mov ecx, [rbx+F_SPY]
+    mov [rsp+100], ecx
+    inc ecx
     mov [rsp+108], ecx
-    invoke FillRect, r12, &rsp+96, [th_bgbrush]
+    invoke FillRect, r12, &rsp+96, r14
+    mov ecx, [rbx+F_SPY]
+    add ecx, [rbx+F_SPH]
+    mov [rsp+108], ecx
+    dec ecx
+    mov [rsp+100], ecx
+    invoke FillRect, r12, &rsp+96, r14
+    invoke DeleteObject, r14
+    ; centered grip handle pill (th_accent while dragging, th_same when idle)
+    mov ecx, [th_same]
+    cmp qword [rbx+F_DRAG], 0
+    je .gcol
+    mov ecx, [th_accent]
+.gcol:
+    invoke CreateSolidBrush, rcx
+    mov r14, rax
+    invoke GetClientRect, rsi, &rsp+96
+    mov r13d, [rsp+104]              ; client width
+    shr r13d, 1                      ; center x
+    mov ecx, 24
+    call scl
+    mov edx, r13d
+    sub edx, eax
+    mov [rsp+96], edx
+    add r13d, eax
+    mov [rsp+104], r13d
+    mov ecx, [rbx+F_SPH]
+    shr ecx, 1
+    add ecx, [rbx+F_SPY]
+    dec ecx
+    mov [rsp+100], ecx
+    add ecx, 3
+    mov [rsp+108], ecx
+    invoke FillRect, r12, &rsp+96, r14
+    invoke DeleteObject, r14
 .erdone:
     mov eax, 1
     EPILOG 320
@@ -3246,6 +3282,7 @@ fold_proc:
     jge .def
     invoke SetCapture, rsi
     mov qword [r15+F_DRAG], 1
+    invoke InvalidateRect, rsi, 0, 1
     jmp .zero
 .mm:
     cmp qword [r15+F_DRAG], 0
@@ -3273,12 +3310,14 @@ fold_proc:
 .m2:
     mov [r15+F_SPLIT], rax
     invoke fold_layout, rsi
+    invoke RedrawWindow, rsi, 0, 0, 0x0105 ; RDW_INVALIDATE|RDW_ERASE|RDW_UPDATENOW
     jmp .zero
 .lbu:
     cmp qword [r15+F_DRAG], 0
     je .def
     call ReleaseCapture
     mov qword [r15+F_DRAG], 0
+    invoke InvalidateRect, rsi, 0, 1
     jmp .zero
 .setcur:
     cmp qword [r15+F_SPH], 0

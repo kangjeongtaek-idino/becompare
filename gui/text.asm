@@ -7,6 +7,7 @@
 
 extern compare_ui_init, compare_text_toolbar, compare_text_heading
 extern PostMessageW, wcsstr, ShowWindow, mk, write_utf8, browse_save_as, input_box, wcstoul
+extern SetWindowSubclass, DefSubclassProc, GetParent
 extern us_push, us_pop, us_clear, us_free, s_un_done, s_un_redone, s_un_none, s_un_noredo, us_focus_edit, us_same_text, s_b_undo, s_b_redo, g_undo, g_redo
 extern OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard, GlobalAlloc, GlobalLock, GlobalUnlock
 extern g_batch, g_xl_path, g_exitcode, g_hframe, batch_done
@@ -96,6 +97,7 @@ global text_register, text_create, edit_create, tv_anchor_add, tv_cmp_anch
 %define ID_CHK_UNI   218
 %define ID_CHK_WORD  219
 %define ID_CHK_SCRL  220
+%define ID_CHK_HSCRL 228
 %define ID_CHK_WS    221
 %define ID_CMB_CTX   222
 %define ID_CHK_NUM   223

@@ -283,16 +283,36 @@ gt_paint:
     jne .numc
     invoke SetTextColor, rdi, #[th_fg]               ; the number of the caret row stands out
 .numc:
-    ; rect for the number: [2, y, width-22, y+h]
-    mov dword [rsp+P_BR], 2
+    ; symmetrical line numbers in the center:
+    ;   GT_SIDE == 0 (left of center):  [6, y, width - scl(22), y+h]  (right aligned)
+    ;   GT_SIDE == 1 (right of center): [scl(22), y, width - 6, y+h]  (left aligned)
+    cmp qword [rbx+GT_SIDE], 0
+    jne .num_r
+    mov dword [rsp+P_BR], 6
     mov [rsp+P_BR+4], r15d
-    mov eax, [rsp+P_RC+8]
-    sub eax, 22
-    mov [rsp+P_BR+8], eax
+    mov ecx, 22
+    call scl
+    mov ecx, [rsp+P_RC+8]
+    sub ecx, eax
+    mov [rsp+P_BR+8], ecx
     mov eax, r15d
     add eax, [rsp+P_H]
     mov [rsp+P_BR+12], eax
     invoke DrawTextW, rdi, &rsp+P_BUF, -1, &rsp+P_BR, 0x0826   ; DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
+    jmp .num_done
+.num_r:
+    mov ecx, 22
+    call scl
+    mov [rsp+P_BR], eax
+    mov [rsp+P_BR+4], r15d
+    mov eax, [rsp+P_RC+8]
+    sub eax, 6
+    mov [rsp+P_BR+8], eax
+    mov eax, r15d
+    add eax, [rsp+P_H]
+    mov [rsp+P_BR+12], eax
+    invoke DrawTextW, rdi, &rsp+P_BUF, -1, &rsp+P_BR, 0x0824   ; DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
+.num_done:
     cmp r14d, [rsp+P_CARET]
     jne .nonum
     invoke SetTextColor, rdi, #[th_same]
@@ -300,7 +320,7 @@ gt_paint:
     mov eax, [rbp]                   ; kind
     test eax, eax
     jz .next
-    ; colour bar on the inner edge
+    ; colour bar on the edge touching each editor pane (left edge for GT_SIDE==0, right edge for GT_SIDE==1)
     mov ecx, [th_tc_modb]            ; modified: blue
     cmp eax, 1
     je .bar
@@ -313,18 +333,27 @@ gt_paint:
 .bar:
     invoke CreateSolidBrush, rcx
     mov [rsp+P_BR+16], rax
+    cmp qword [rbx+GT_SIDE], 0
+    jne .bar_r
+    mov dword [rsp+P_BR], 0
+    mov dword [rsp+P_BR+8], 5
+    jmp .bar_y
+.bar_r:
     mov eax, [rsp+P_RC+8]
     sub eax, 5
     mov [rsp+P_BR], eax
-    mov [rsp+P_BR+4], r15d
     mov eax, [rsp+P_RC+8]
     mov [rsp+P_BR+8], eax
+.bar_y:
+    mov [rsp+P_BR+4], r15d
     mov eax, r15d
     add eax, [rsp+P_H]
     mov [rsp+P_BR+12], eax
     invoke FillRect, rdi, &rsp+P_BR, [rsp+P_BR+16]
     invoke DeleteObject, [rsp+P_BR+16]
-    ; inline copy glyph on the first row of a block
+    ; symmetrical copy glyph on the first row of a block:
+    ;   GT_SIDE == 0: -> at [width - scl(20), width - 2]
+    ;   GT_SIDE == 1: <- at [2, scl(20)]
     mov eax, [rbp+12]
     cmp eax, -1
     je .next
@@ -334,20 +363,29 @@ gt_paint:
     jne .next
     invoke SelectObject, rdi, [g_iconfont]
     invoke SetTextColor, rdi, #[th_fg]
-    mov dword [rsp+P_BR], 2
-    mov [rsp+P_BR+4], r15d
+    mov ecx, 20
+    call scl
+    mov r13d, eax                    ; scl(20)
+    cmp qword [rbx+GT_SIDE], 0
+    jne .gl_r
     mov eax, [rsp+P_RC+8]
-    sub eax, 6
+    sub eax, r13d
+    mov [rsp+P_BR], eax
+    mov eax, [rsp+P_RC+8]
+    sub eax, 2
     mov [rsp+P_BR+8], eax
+    lea rdx, [glyph_fwd]
+    jmp .gl_draw
+.gl_r:
+    mov dword [rsp+P_BR], 2
+    mov [rsp+P_BR+8], r13d
+    lea rdx, [glyph_bak]
+.gl_draw:
+    mov [rsp+P_BR+4], r15d
     mov eax, r15d
     add eax, [rsp+P_H]
     mov [rsp+P_BR+12], eax
-    lea rdx, [glyph_fwd]
-    cmp qword [rbx+GT_SIDE], 0
-    je .gl
-    lea rdx, [glyph_bak]
-.gl:
-    invoke DrawTextW, rdi, rdx, 1, &rsp+P_BR, 0x0824            ; DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
+    invoke DrawTextW, rdi, rdx, 1, &rsp+P_BR, 0x0825            ; DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
     invoke SelectObject, rdi, [g_font]
     invoke SetTextColor, rdi, #[th_same]
 .next:
@@ -359,12 +397,13 @@ gt_paint:
     invoke EndPaint, rsi, &rsp+P_PS
     EPILOG 384
 
-; gt_click(hwnd, gt, y): clicking the glyph of a block copies that block
+; gt_click(hwnd, gt, y, x): clicking the glyphs in the center gutter copies that block
 gt_click:
     PROLOG 192
     mov rsi, rcx
     mov rbx, rdx
     mov r12d, r8d                    ; y
+    mov [rsp+112], r9d               ; x
     mov r13, [rbx+GT_TV]
     mov r14, [r13+TV_HA]
     cmp qword [rbx+GT_SIDE], 0
@@ -461,7 +500,8 @@ gt_proc:
     mov rax, r13
     shr rax, 16
     movsx r8d, ax
-    invoke gt_click, rsi, r14, r8
+    movsx r9d, r13w
+    invoke gt_click, rsi, r14, r8, r9
     xor eax, eax
     EPILOG 256
 

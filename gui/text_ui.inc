@@ -467,7 +467,36 @@ text_side:
     EPILOG 1216
 .load:
     cmp word [rsp+96], 0
+    jne .load_file
+    cmp qword [g_batch], 0
+    jne .fail
+    mov edx, ID_EDIT_B
+    test r12d, r12d
+    jz .chk_other
+    mov edx, ID_EDIT_A
+.chk_other:
+    invoke GetDlgItem, rsi, rdx
+    invoke GetWindowTextW, rax, &rsp+96, 519
+    cmp word [rsp+96], 0
     je .fail
+    mov word [rsp+96], 0
+    cmp dword [rbp], 0
+    je .empty_fresh
+    invoke free, [r15]
+    mov qword [r15], 0
+.empty_fresh:
+    invoke us_clear, &rbx+TV_UST, 2
+    mov dword [rbp], 0
+    mov ecx, 4
+    call calloc
+    test rax, rax
+    jz .fail
+    mov [r15], rax
+    mov qword [r15+8], 0
+    mov word [rdi], 0
+    mov eax, 1
+    EPILOG 1216
+.load_file:
     cmp dword [rbp], 0
     je .fresh
     invoke free, [r15]
@@ -1273,9 +1302,9 @@ tv_layout:
     mov [rsp+176], eax
 .nouni:
     invoke compare_text_heading, rsi, [rsp+176]
-    mov ecx, 46
+    mov ecx, 54
     call scl
-    mov r14d, eax                    ; gutter width
+    mov r14d, eax                    ; symmetrical gutter width (ID_GUL and ID_GUR)
     mov ecx, 14
     call scl
     mov r12d, eax                    ; overview map width
@@ -1284,7 +1313,7 @@ tv_layout:
     shl ecx, 1
     sub eax, ecx
     sub eax, r12d
-    sub eax, 8
+    sub eax, 6
     jns .pw
     xor eax, eax
 .pw:
@@ -1292,11 +1321,12 @@ tv_layout:
     jne .unilay
     shr eax, 1
     mov ebx, eax                     ; pane width
-    MVID rsi, ID_GUL, 0, r13, r14, rbp
-    MVID rsi, ID_RA, r14, r13, rbx, rbp
-    mov edi, r14d
-    add edi, ebx
-    add edi, 4
+    MVID rsi, ID_RA, 0, r13, rbx, rbp
+    mov edi, ebx
+    add edi, 2
+    MVID rsi, ID_GUL, rdi, r13, r14, rbp
+    add edi, r14d
+    add edi, 2
     MVID rsi, ID_GUR, rdi, r13, r14, rbp
     add edi, r14d
     MVID rsi, ID_RB, rdi, r13, rbx, rbp
@@ -1520,6 +1550,7 @@ tv_proc:
     invoke mk_chk, rsi, &s_c_char, ID_CHK_CHAR, 0
     invoke mk_chk, rsi, &s_c_split, ID_CHK_SPLIT, 0
     invoke mk_chk, rsi, &s_c_scrl, ID_CHK_SCRL, 1
+    invoke mk_chk, rsi, &s_c_hscrl, ID_CHK_HSCRL, 1
     invoke mk_chk, rsi, &s_c_ws, ID_CHK_WS, 0
     invoke mk_chk, rsi, &s_c_num, ID_CHK_NUM, 1
     invoke mk_lbl, rsi, &s_l_rules, ID_LBL_RULES
@@ -1528,8 +1559,10 @@ tv_proc:
     invoke tips_apply, rsi, &tt_text
     invoke rich_create, rsi, ID_RA
     mov [r15+TV_HA], rax
+    invoke SetWindowSubclass, rax, &tv_rich_proc, 1, r15
     invoke rich_create, rsi, ID_RB
     mov [r15+TV_HB], rax
+    invoke SetWindowSubclass, rax, &tv_rich_proc, 1, r15
     mov qword [r15+TV_FORCE], -1
     mov [r15+TV_GT0], r15
     mov qword [r15+TV_GT0+8], 0
@@ -1678,6 +1711,8 @@ tv_proc:
     je .doreq
     cmp ebx, ID_CHK_SCRL
     je .scrl
+    cmp ebx, ID_CHK_HSCRL
+    je .hscrl
     cmp ebx, ID_CHK_WS
     je .doreq
     cmp ebx, ID_CHK_BLANK
@@ -1802,6 +1837,8 @@ tv_proc:
     je .caretmoved
     cmp ebp, 0x0200
     je .caretmoved
+    cmp ebp, 0x0601                  ; EN_HSCROLL
+    je .rhscroll
     cmp ebp, EN_VSCROLL
     jne .zero
     cmp qword [r15+TV_PEND], 0       ; one redraw request at a time
@@ -1809,35 +1846,29 @@ tv_proc:
     mov qword [r15+TV_PEND], 1
     invoke PostMessageW, rsi, WM_APP+50, 0, 0
 .posted:
-    cmp qword [r15+TV_GUARD], 0
-    jne .zero
-    invoke get_chk, rsi, ID_CHK_SCRL
-    test eax, eax
-    jz .zero                         ; scroll sync is off
-    mov rdi, [r15+TV_HA]
-    mov rbp, [r15+TV_HB]
+    mov r8, [r15+TV_HA]
     cmp ebx, ID_RA
-    je .sync
-    xchg rdi, rbp
-.sync:
-    invoke SendMessageW, rdi, EM_GETFIRSTVISIBLELINE, 0, 0
-    mov ebx, eax
-    invoke SendMessageW, rbp, EM_GETFIRSTVISIBLELINE, 0, 0
-    sub ebx, eax
-    jz .zero
-    movsxd rbx, ebx
-    mov qword [r15+TV_GUARD], 1
-    invoke SendMessageW, rbp, EM_LINESCROLL, 0, rbx
-    mov qword [r15+TV_GUARD], 0
+    je .vgo
+    mov r8, [r15+TV_HB]
+.vgo:
+    invoke tv_sync_vscroll, rsi, r15, r8
+    jmp .zero
+.rhscroll:
+    mov r8, [r15+TV_HA]
+    cmp ebx, ID_RA
+    je .hgo
+    mov r8, [r15+TV_HB]
+.hgo:
+    invoke tv_sync_hscroll, rsi, r15, r8
     jmp .zero
 
-.scrl:                               ; sync turned on: the right pane follows the left one
-    invoke get_chk, rsi, ID_CHK_SCRL
-    test eax, eax
-    jz .zero
-    mov rdi, [r15+TV_HA]
-    mov rbp, [r15+TV_HB]
-    jmp .sync
+.scrl:                               ; vertical sync turned on: the right pane follows the left one
+    invoke tv_sync_vscroll, rsi, r15, [r15+TV_HA]
+    jmp .zero
+
+.hscrl:                              ; horizontal sync turned on: the right pane follows the left one
+    invoke tv_sync_hscroll, rsi, r15, [r15+TV_HA]
+    jmp .zero
 
 .numtog:                             ; line numbers on / off: only the gutters are drawn again
     invoke get_chk, rsi, ID_CHK_NUM
@@ -1858,6 +1889,12 @@ tv_proc:
     mov ecx, 1
 .sl:
     mov [r15+TV_LASTP], rcx
+    mov r8, [r15+TV_HA]
+    test ecx, ecx
+    jz .hcaretsync
+    mov r8, [r15+TV_HB]
+.hcaretsync:
+    invoke tv_sync_hscroll, rsi, r15, r8
 .caretmoved:                         ; the gutters mark the row of the caret: one redraw request at a time
     cmp qword [r15+TV_PEND], 0
     jne .zero
@@ -1956,7 +1993,8 @@ WSTR tt_text_fold, "변경이 없는 긴 구간을 한 줄로 접어 차이만 �
 WSTR tt_text_num, "거터의 줄 번호를 보이거나 숨깁니다 (변경 표시는 그대로)"
 WSTR tt_text_blank, "빈 줄(공백·탭만 있는 줄 포함)만 추가·삭제된 곳은 차이로 보지 않습니다"
 WSTR tt_text_ws, "공백을 · 로, 탭을 → 로 표시합니다 (읽기 전용 표시)"
-WSTR tt_text_scrl, "끄면 두 창을 따로 스크롤합니다. 다시 켜면 오른쪽 창이 왼쪽 창 위치로 맞춰집니다"
+WSTR tt_text_scrl, "끄면 두 창을 위아래(수직)로 따로 스크롤합니다. 다시 켜면 오른쪽 창이 왼쪽 창 세로 위치로 맞춰집니다"
+WSTR tt_text_hscrl, "끄면 두 창을 좌우(가로)로 따로 스크롤합니다. 다시 켜면 오른쪽 창이 왼쪽 창 가로 위치로 맞춰집니다"
 WSTR tt_text_char, "단어 강조를 글자 단위로 합니다: 단어 안에서 바뀐 글자만 칠합니다 (256자 이하인 줄)"
 WSTR tt_text_split, "여러 줄이 함께 바뀐 블록을 비슷한 줄끼리 짝지어 작은 차이로 나눕니다 (끼어든 줄은 추가·삭제로 따로 표시)"
 WSTR tt_text_word, "줄 안의 바뀐 단어를 따로 강조합니다. 끄면 바뀐 줄 전체만 칠합니다"
@@ -2000,8 +2038,97 @@ tt_text:
     dq ID_CHK_CHAR, tt_text_char
     dq ID_CHK_SPLIT, tt_text_split
     dq ID_CHK_SCRL, tt_text_scrl
+    dq ID_CHK_HSCRL, tt_text_hscrl
     dq ID_CHK_WS, tt_text_ws
     dq ID_CHK_BLANK, tt_text_blank
     dq ID_CHK_NUM, tt_text_num
     dq 0, 0
 section .text
+
+; tv_sync_vscroll(parent, tv, src_hwnd)
+tv_sync_vscroll:
+    PROLOG 64
+    mov rbx, rcx                     ; parent
+    mov r15, rdx                     ; tv
+    mov rdi, r8                      ; src_hwnd
+    cmp qword [r15+TV_GUARD], 0
+    jne .d
+    invoke get_chk, rbx, ID_CHK_SCRL
+    test eax, eax
+    jz .d
+    mov rbp, [r15+TV_HB]
+    cmp rdi, [r15+TV_HA]
+    je .go
+    mov rbp, [r15+TV_HA]
+.go:
+    test rbp, rbp
+    jz .d
+    invoke SendMessageW, rdi, EM_GETFIRSTVISIBLELINE, 0, 0
+    mov ebx, eax
+    invoke SendMessageW, rbp, EM_GETFIRSTVISIBLELINE, 0, 0
+    sub ebx, eax
+    jz .d
+    movsxd rbx, ebx
+    mov qword [r15+TV_GUARD], 1
+    invoke SendMessageW, rbp, EM_LINESCROLL, 0, rbx
+    mov qword [r15+TV_GUARD], 0
+.d:
+    EPILOG 64
+
+; tv_sync_hscroll(parent, tv, src_hwnd)
+tv_sync_hscroll:
+    PROLOG 128
+    mov rbx, rcx                     ; parent
+    mov r15, rdx                     ; tv
+    mov rdi, r8                      ; src_hwnd
+    cmp qword [r15+TV_GUARD], 0
+    jne .d
+    invoke get_chk, rbx, ID_CHK_HSCRL
+    test eax, eax
+    jz .d
+    mov rbp, [r15+TV_HB]
+    cmp rdi, [r15+TV_HA]
+    je .go
+    mov rbp, [r15+TV_HA]
+.go:
+    test rbp, rbp
+    jz .d
+    invoke SendMessageW, rdi, 0x04DD, 0, &rsp+96   ; EM_GETSCROLLPOS src
+    invoke SendMessageW, rbp, 0x04DD, 0, &rsp+104  ; EM_GETSCROLLPOS dst
+    mov eax, [rsp+96]                              ; src.x
+    cmp eax, [rsp+104]                             ; dst.x
+    je .d
+    mov [rsp+104], eax                              ; preserve dst.y
+    mov qword [r15+TV_GUARD], 1
+    invoke SendMessageW, rbp, 0x04DE, 0, &rsp+104  ; EM_SETSCROLLPOS dst
+    mov qword [r15+TV_GUARD], 0
+.d:
+    EPILOG 128
+
+; tv_rich_proc(hwnd, msg, wParam, lParam, uIdSubclass, dwRefData=tv)
+tv_rich_proc:
+    PROLOG 96
+    mov rbx, rcx                     ; hwnd
+    mov esi, edx                     ; msg
+    mov r14, [rsp+96+120]            ; tv
+    invoke DefSubclassProc, rbx, rsi, r8, r9
+    mov r12, rax
+    cmp esi, 0x0114                  ; WM_HSCROLL
+    je .h
+    cmp esi, 0x020E                  ; WM_MOUSEHWHEEL
+    je .h
+    cmp esi, 0x0115                  ; WM_VSCROLL
+    je .v
+    cmp esi, 0x020A                  ; WM_MOUSEWHEEL
+    je .v
+    jmp .d
+.h:
+    invoke GetParent, rbx
+    invoke tv_sync_hscroll, rax, r14, rbx
+    jmp .d
+.v:
+    invoke GetParent, rbx
+    invoke tv_sync_vscroll, rax, r14, rbx
+.d:
+    mov rax, r12
+    EPILOG 96

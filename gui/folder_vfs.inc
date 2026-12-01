@@ -117,6 +117,21 @@ fold_open_root:
     mov eax, 1
     EPILOG 128
 .local:
+    cmp word [r13], 0
+    jne .loc_attr
+    cmp qword [g_batch], 0
+    jne .bad
+    lea rax, [rbx+F_ROOTA]
+    cmp word [rax], 0
+    jne .empty_ok
+    lea rax, [rbx+F_ROOTB]
+    cmp word [rax], 0
+    je .bad
+.empty_ok:
+    mov qword [rbx+F_KIND+r12*8], 0
+    mov eax, 1
+    EPILOG 128
+.loc_attr:
     invoke GetFileAttributesW, r13
     cmp eax, -1
     je .bad

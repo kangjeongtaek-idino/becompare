@@ -18,6 +18,7 @@ WSTR k_tp_word, "WordHighlight"
 WSTR k_tp_char, "CharHighlight"
 WSTR k_tp_split, "SplitChanges"
 WSTR k_tp_scrl, "SyncScroll"
+WSTR k_tp_hscrl, "SyncHScroll"
 WSTR k_tp_ws, "Whitespace"
 WSTR k_tp_num, "LineNumbers"
 WSTR k_tp_blank, "IgnoreBlankLines"
@@ -30,6 +31,7 @@ tp_tab:                              ; {control id, key}: the check boxes
     dq ID_CHK_CHAR, k_tp_char
     dq ID_CHK_SPLIT, k_tp_split
     dq ID_CHK_SCRL, k_tp_scrl
+    dq ID_CHK_HSCRL, k_tp_hscrl
     dq ID_CHK_WS, k_tp_ws
     dq ID_CHK_NUM, k_tp_num
     dq ID_CHK_BLANK, k_tp_blank
