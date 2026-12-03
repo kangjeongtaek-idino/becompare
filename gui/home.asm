@@ -123,8 +123,8 @@ WSTR s_lbl_xext, "제외 확장자"
 WSTR s_lbl_xpath, "제외 폴더"
 WSTR s_cue_xext, "tmp;log"
 WSTR s_cue_xpath, "node_modules;.git"
-WSTR s_tip_find_xext, "이 확장자의 파일은 결과에서 뺍니다. 여러 개는 ; 로 구분 (예: tmp;log). 제외만으로는 찾지 않으며 검색어나 다른 필터와 함께 쓰입니다"
-WSTR s_tip_find_xpath, "경로에 이 글자가 든 폴더와 그 안의 항목은 결과에서 뺍니다. 여러 개는 ; 로 구분 (예: node_modules;.git). 제외만으로는 찾지 않으며 검색어나 다른 필터와 함께 쓰입니다"
+WSTR s_tip_find_xext, "이 확장자의 파일은 결과에서 뺍니다. 여러 개는 ; 로 구분 (예: tmp;log). 제외만으로는 찾지 않으며 검색어나 다른 필터와 함께 쓰입니다. 다음 실행 때도 기억합니다"
+WSTR s_tip_find_xpath, "경로에 이 글자가 든 폴더와 그 안의 항목은 결과에서 뺍니다. 여러 개는 ; 로 구분 (예: node_modules;.git). 제외만으로는 찾지 않으며 검색어나 다른 필터와 함께 쓰입니다. 다음 실행 때도 기억합니다"
 WSTR s_tip_find_xbrowse, "폴더를 골라 제외 폴더에 덧붙입니다. 그 폴더와 하위 폴더는 결과에서 빠집니다"
 WSTR s_tip_find_clr, "검색어 지우기"
 WSTR s_tip_find_pbrowse, "폴더를 골라 폴더 필터에 넣습니다. 그 폴더와 하위 폴더 안에서만 찾습니다"
@@ -262,6 +262,9 @@ WSTR s_inifile,  "\settings.ini"
 WSTR sec_ui,     "UI"
 WSTR k_dark,     "Dark"
 WSTR sec_recent, "Recent"
+WSTR sec_find,   "Find"
+WSTR k_xext,     "ExcludeExt"
+WSTR k_xdir,     "ExcludeDir"
 WSTR f_r,        "R%d"
 
 ; 11 Tool Titles
@@ -342,6 +345,7 @@ hf_ids:  resq 1                     ; ids of the search results, in the order sh
 hf_chk:  resq 1                     ; checked state (1 byte per item in hf_ids)
 hf_chk_cnt: resq 1                  ; count of checked items
 hf_only: resq 1                     ; row + 1 the next action is for alone (0: the checked / selected rows)
+hf_xbuf: resw 512                   ; what was left out in the last run, read while the fields are made
 hf_n:    resq 1
 hf_state_il: resq 1                  ; state image list for checkboxes
 hf_key:  resq 1                     ; sort column: 0 name, 1 date, 2 type, 3 size, 4 folder
@@ -1034,11 +1038,14 @@ home_proc:
     ; what is left out: extensions, folders (with a button that adds a chosen folder)
     invoke mk, rsi, &cn_static, &s_lbl_xext, 0x0202, ID_FIND_LXEXT
     invoke mk, rsi, &cn_static, &s_lbl_xpath, 0x0202, ID_FIND_LXPATH
-    invoke mk, rsi, &cn_edit, &s_empty, WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP, ID_FIND_XEXT
+    ; both fields start with what they held when they were last left (settings: [Find] ExcludeExt, ExcludeDir)
+    invoke GetPrivateProfileStringW, &sec_find, &k_xext, &s_empty, &hf_xbuf, 98, &g_ini
+    invoke mk, rsi, &cn_edit, &hf_xbuf, WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP, ID_FIND_XEXT
     mov rbx, rax
     invoke SendMessageW, rbx, 0x1501, 1, &s_cue_xext
     invoke tip_add, rbx, &s_tip_find_xext
-    invoke mk, rsi, &cn_edit, &s_empty, WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP, ID_FIND_XPATH
+    invoke GetPrivateProfileStringW, &sec_find, &k_xdir, &s_empty, &hf_xbuf, 501, &g_ini
+    invoke mk, rsi, &cn_edit, &hf_xbuf, WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP, ID_FIND_XPATH
     mov rbx, rax
     invoke SendMessageW, rbx, 0x1501, 1, &s_cue_xpath
     invoke SendMessageW, rbx, 0x00C5, 500, 0          ; EM_SETLIMITTEXT: what a search reads
@@ -1156,9 +1163,9 @@ home_proc:
     cmp eax, ID_FIND_PATH
     je .find_edit
     cmp eax, ID_FIND_XEXT
-    je .find_edit
+    je .find_xedit
     cmp eax, ID_FIND_XPATH
-    je .find_edit
+    je .find_xedit
     cmp eax, ID_FIND_KIND
     je .find_kind
     cmp eax, ID_FIND_DRIVE
@@ -1283,6 +1290,14 @@ home_proc:
     invoke home_find_menu, rsi, r12, r13
     xor eax, eax
     EPILOG 192
+.find_xedit:                          ; a field of what is left out: remembered when it is left
+    mov rax, r12
+    shr eax, 16
+    cmp eax, 0x0200                   ; EN_KILLFOCUS
+    jne .find_edit
+    invoke home_find_xsave, rsi
+    xor eax, eax
+    EPILOG 192
 .find_edit:
     mov rax, r12
     shr eax, 16
@@ -1301,6 +1316,7 @@ home_proc:
     jmp .find
 .find_reset:                          ; every filter back to its first state; the name stays
     invoke home_find_reset, rsi
+    invoke home_find_xsave, rsi
     invoke home_layout, rsi
     jmp .find
 .find_cal:                            ; calendar button: open the calendar of the date picker left of it
@@ -1320,6 +1336,7 @@ home_proc:
     invoke home_find_browse, rsi, 1
     test eax, eax
     jz .none
+    invoke home_find_xsave, rsi
     jmp .find
 .find_selall:
     invoke home_find_selall, rsi
@@ -1587,6 +1604,40 @@ home_find_reset:
     invoke GetDlgItem, rsi, ID_FIND_XPATH
     invoke SetWindowTextW, rax, &s_empty
     EPILOG 64
+
+; home_find_xsave(hwnd): keep the two fields of what is left out in the settings for the next run. Written
+;   only when a text differs from what is stored.
+%define HX_CUR  96                   ; wchar[512]: text of the field -> 1120
+%define HX_OLD  1120                 ; wchar[512]: what the settings hold -> 2144
+home_find_xsave:
+    PROLOG 2160
+    mov rsi, rcx
+    invoke cfg_begin, &g_ini
+    test eax, eax
+    jz .ret
+    xor r13d, r13d
+.one:
+    mov ebx, ID_FIND_XEXT
+    lea r12, [k_xext]
+    test r13d, r13d
+    jz .go
+    mov ebx, ID_FIND_XPATH
+    lea r12, [k_xdir]
+.go:
+    invoke GetDlgItem, rsi, rbx
+    invoke GetWindowTextW, rax, &rsp+HX_CUR, 510
+    invoke GetPrivateProfileStringW, &sec_find, r12, &s_empty, &rsp+HX_OLD, 510, &g_ini
+    invoke wcscmp, &rsp+HX_CUR, &rsp+HX_OLD
+    test eax, eax
+    jz .same
+    invoke WritePrivateProfileStringW, &sec_find, r12, &rsp+HX_CUR, &g_ini
+.same:
+    inc r13d
+    cmp r13d, 2
+    jb .one
+    call cfg_end
+.ret:
+    EPILOG 2160
 
 ; home_find_browse(hwnd, left out) -> eax 1 when a folder was chosen: its path becomes the folder filter, or
 ;   with left out = 1 is added to the folders left out (after a ; when there are some already; not when the

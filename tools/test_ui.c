@@ -729,6 +729,9 @@ static void findFixture(void){
  GetFullPathNameW(L"ff",600,findRoot,NULL);GetFullPathNameW(L"ff2",600,findRoot2,NULL);
  swprintf(both,1300,L"%ls;%ls",findRoot,findRoot2);SetEnvironmentVariableW(L"BC_FIND_ROOT",both);
  swprintf(cloud,700,L"%ls\\Beta",findRoot);SetEnvironmentVariableW(L"BC_FIND_CLOUD",cloud);
+ /* what an earlier run left out: the two fields start with it */
+ {wchar_t base[500],ini[600];GetEnvironmentVariableW(L"LOCALAPPDATA",base,500);swprintf(ini,600,L"%ls\\BeCompareAsm",base);SHCreateDirectoryExW(NULL,ini,NULL);wcscat(ini,L"\\settings.ini");
+  WritePrivateProfileStringW(L"Find",L"ExcludeExt",L"zzz;yyy",ini);WritePrivateProfileStringW(L"Find",L"ExcludeDir",L"no-such-dir;other",ini);WritePrivateProfileStringW(NULL,NULL,NULL,ini);}
 }
 static void findChecks(void){
  HWND home=homeView();wchar_t want[900],label[200],t[1200];uint32_t ids[10];
@@ -737,6 +740,8 @@ static void findChecks(void){
  if(!home)return;
  HWND list=GetDlgItem(home,ID_FIND_LIST),recent=GetDlgItem(home,ID_RECENT);
  check(!shown(list)&&shown(recent)&&fi_state==0,"before a search the recent sessions are shown and nothing is listed");
+ {wchar_t a[200]={0},b[600]={0};GetWindowTextW(GetDlgItem(home,ID_FIND_XEXT),a,200);GetWindowTextW(GetDlgItem(home,ID_FIND_XPATH),b,600);
+  check(!wcscmp(a,L"zzz;yyy")&&!wcscmp(b,L"no-such-dir;other")&&shown(recent),"the fields of what is left out start with what the last run left in them, which is not a search");}
  search(home,L"report");
  for(int i=0;i<200&&fi_state!=2;i++)Sleep(50);
  check(fi_state==2,"the folder trees are listed");
@@ -886,8 +891,17 @@ static void findChecks(void){
   fakeFolder[0]=0;cancelFolder=1;SendMessageW(xb,BM_CLICK,0,0);cancelFolder=0;
   GetWindowTextW(xp,v,1400);check(browseCalls==3&&!_wcsicmp(v,w2)&&rows(home)==1,"a cancelled folder dialog changes nothing");
   check(!GetWindowTextLengthW(GetDlgItem(home,ID_FIND_PATH)),"and the folder filter is not touched by that button");
-  SetWindowTextW(xe,L"log");SendMessageW(GetDlgItem(home,ID_FIND_RESET),BM_CLICK,0,0);
-  check(!GetWindowTextLengthW(xe)&&!GetWindowTextLengthW(xp),"reset empties both fields");
+  /* remembered for the next run: when a folder is added, when a field is left, when the filters are reset */
+  {wchar_t sv[1400]={0},sx[200]={0};
+   GetPrivateProfileStringW(L"Find",L"ExcludeDir",L"",sv,1400,g_ini);GetPrivateProfileStringW(L"Find",L"ExcludeExt",L"?",sx,200,g_ini);
+   check(!_wcsicmp(sv,w2)&&!sx[0],"adding a folder stores what is left out in the settings");
+   SetWindowTextW(xe,L"log;tmp");GetPrivateProfileStringW(L"Find",L"ExcludeExt",L"",sx,200,g_ini);
+   check(!sx[0],"typing alone does not store it");
+   SendMessageW(home,WM_COMMAND,MAKEWPARAM(ID_FIND_XEXT,EN_KILLFOCUS),(LPARAM)xe);GetPrivateProfileStringW(L"Find",L"ExcludeExt",L"",sx,200,g_ini);
+   check(!wcscmp(sx,L"log;tmp"),"leaving the field stores it");
+   SendMessageW(GetDlgItem(home,ID_FIND_RESET),BM_CLICK,0,0);
+   GetPrivateProfileStringW(L"Find",L"ExcludeDir",L"?",sv,1400,g_ini);GetPrivateProfileStringW(L"Find",L"ExcludeExt",L"?",sx,200,g_ini);
+   check(!GetWindowTextLengthW(xe)&&!GetWindowTextLengthW(xp)&&!sv[0]&&!sx[0],"reset empties both fields, in the settings too");}
   search(home,L"");}
  /* the x in the name field, the reset button, the folder button */
  {HWND e=GetDlgItem(home,ID_FIND_EDIT),x=GetDlgItem(home,ID_FIND_CLR),rs=GetDlgItem(home,ID_FIND_RESET),pb=GetDlgItem(home,ID_FIND_PBROWSE),pe=GetDlgItem(home,ID_FIND_PATH);
