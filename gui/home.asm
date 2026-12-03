@@ -23,7 +23,7 @@ extern cfg_begin, cfg_end
 extern co_changes_publish, co_changes_poll, find_forget_path
 extern find_sort, find_time, find_size, find_flags, find_name, find_parent, find_volcount, find_volname
 extern lv_dark_header, fmt_size, FileTimeToLocalFileTime, FileTimeToSystemTime, malloc
-extern SystemTimeToFileTime, LocalFileTimeToFileTime
+extern SystemTimeToFileTime, LocalFileTimeToFileTime, g_iconfont
 extern browse_folder, GetWindowTextLengthW, SetWindowPos
 extern ShellExecuteW, CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu, ScreenToClient, GetWindowRect
 extern OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard, GlobalAlloc, GlobalLock, GlobalUnlock
@@ -59,6 +59,12 @@ global home_register, home_create, ini_path_init, settings_load, recent_add, g_i
 %define ID_FIND_DEL     3027
 %define ID_FIND_PROPS   3028
 %define ID_FIND_DATE    3029
+%define ID_FIND_FROM    3030
+%define ID_FIND_TO      3031
+%define ID_FIND_LFROM   3032
+%define ID_FIND_LTO     3033
+%define ID_FIND_FROMCAL 3034
+%define ID_FIND_TOCAL   3035
 %define FIND_TIMER2  78                 ; search a moment after the last key
 %define HF_CAP       4000000            ; results kept (and sorted) at most
 %define HF_DIRSORT   50000              ; sorting by folder builds two paths per comparison
@@ -83,6 +89,7 @@ cn_button:  dw __utf16__("BUTTON"), 0
 cn_listbox: dw __utf16__("LISTBOX"), 0
 cn_edit:    dw __utf16__("EDIT"), 0
 cn_combo:   dw __utf16__("COMBOBOX"), 0
+cn_dtp:     dw __utf16__("SysDateTimePick32"), 0
 cn_lview:   dw __utf16__("SysListView32"), 0
 s_empty:    dw 0
 
@@ -114,13 +121,22 @@ WSTR s_fd_all, "모든 드라이브"
 WSTR s_fc0, "클라우드 포함"
 WSTR s_fc1, "클라우드 제외"
 WSTR s_fc2, "클라우드만"
-WSTR s_tip_find_date, "수정한 날짜가 이 기간에 드는 것만 찾습니다. 날짜를 알 수 없는 항목은 빠집니다"
+WSTR s_tip_find_date, "수정한 날짜가 이 기간에 드는 것만 찾습니다. 기간 지정을 고르면 시작일·종료일을 달력에서 고를 수 있습니다. 날짜를 알 수 없는 항목은 빠집니다"
 WSTR s_fdt0, "모든 날짜"
 WSTR s_fdt1, "오늘"
 WSTR s_fdt2, "최근 7일"
 WSTR s_fdt3, "최근 30일"
 WSTR s_fdt4, "올해"
 WSTR s_fdt5, "1년 이상 지남"
+WSTR s_fdt6, "기간 지정"
+WSTR s_lbl_from, "시작일"
+WSTR s_lbl_to, "종료일"
+WSTR s_fmt_date, "yyyy-MM-dd"
+s_find_cal: dw 0xE787, 0             ; calendar glyph of Segoe MDL2 Assets
+WSTR s_tip_find_fromcal, "달력을 열어 시작일을 고릅니다"
+WSTR s_tip_find_tocal, "달력을 열어 종료일을 고릅니다"
+WSTR s_tip_find_from, "이 날짜부터 수정된 것만 찾습니다. 오른쪽 화살표로 달력을 열어 고릅니다. 체크를 끄면 시작 제한이 없습니다"
+WSTR s_tip_find_to, "이 날짜까지 수정된 것만 찾습니다 (그날 포함). 오른쪽 화살표로 달력을 열어 고릅니다. 체크를 끄면 끝 제한이 없습니다"
 WSTR s_fcol0, "이름"
 WSTR s_fcol1, "수정한 날짜"
 WSTR s_fcol2, "유형"
@@ -611,6 +627,7 @@ home_layout:
 
     ; 6b. File search: [ name ............................ ][ button ]
     ;                  [ drive ][ kind ][ cloud ][ date ] ext [....] folder [..........]
+    ;                  from [....][cal] to [....][cal]  (only while the date filter is "기간 지정")
     movsxd rbp, ebp
     mov ecx, 26
     call scl
@@ -677,10 +694,10 @@ home_layout:
     add eax, edi
     add qword [rsp+232], rax         ; width + gap
 %endmacro
-    FLEFT ID_FIND_DRIVE, 130, 300
-    FLEFT ID_FIND_KIND, 120, 300
-    FLEFT ID_FIND_CLOUD, 130, 200
-    FLEFT ID_FIND_DATE, 120, 300
+    FLEFT ID_FIND_DRIVE, 110, 300
+    FLEFT ID_FIND_KIND, 100, 300
+    FLEFT ID_FIND_CLOUD, 115, 200
+    FLEFT ID_FIND_DATE, 110, 300
     FLEFT ID_FIND_LEXT, 44
     FLEFT ID_FIND_EXT, 120
     FLEFT ID_FIND_LPATH, 30
@@ -722,6 +739,35 @@ home_layout:
     mov [rsp+248], rax
     mov rdi, [rsp+208]
     invoke MoveWindow, [rsp+248], [rsp+232], rbp, rdi, [rsp+240], 1
+    ; third row, only while the date filter is "기간 지정": from [....] to [....]
+    invoke GetDlgItem, rsi, ID_FIND_DATE
+    invoke SendMessageW, rax, 0x0147, 0, 0            ; CB_GETCURSEL
+    mov qword [rsp+208], 0           ; SW_HIDE
+    cmp eax, 6
+    jne .fdr
+    mov qword [rsp+208], 5           ; SW_SHOW
+    mov ecx, 32
+    call scl
+    add ebp, eax
+    mov eax, r12d
+    mov [rsp+232], rax
+    FLEFT ID_FIND_LFROM, 44
+    FLEFT ID_FIND_FROM, 130
+    FLEFT ID_FIND_FROMCAL, 28
+    FLEFT ID_FIND_LTO, 44
+    FLEFT ID_FIND_TO, 130
+    FLEFT ID_FIND_TOCAL, 28
+.fdr:
+%macro FSHOW 1
+    invoke GetDlgItem, rsi, %1
+    invoke ShowWindow, rax, [rsp+208]
+%endmacro
+    FSHOW ID_FIND_LFROM
+    FSHOW ID_FIND_FROM
+    FSHOW ID_FIND_LTO
+    FSHOW ID_FIND_TO
+    FSHOW ID_FIND_FROMCAL
+    FSHOW ID_FIND_TOCAL
     mov ecx, 40
     call scl
     add ebp, eax                     ; rlabel_y
@@ -964,8 +1010,31 @@ home_proc:
     invoke SendMessageW, rbx, 0x0143, 0, &s_fdt3
     invoke SendMessageW, rbx, 0x0143, 0, &s_fdt4
     invoke SendMessageW, rbx, 0x0143, 0, &s_fdt5
+    invoke SendMessageW, rbx, 0x0143, 0, &s_fdt6
     invoke SendMessageW, rbx, 0x014E, 0, 0
     invoke tip_add, rbx, &s_tip_find_date
+    invoke mk, rsi, &cn_static, &s_lbl_from, 0x0202, ID_FIND_LFROM
+    invoke mk, rsi, &cn_static, &s_lbl_to, 0x0202, ID_FIND_LTO
+    ; date pickers: the arrow opens a calendar; the check box of each turns that limit on and off
+    invoke mk, rsi, &cn_dtp, &s_empty, 2|WS_TABSTOP, ID_FIND_FROM       ; DTS_SHOWNONE
+    mov rbx, rax
+    invoke SendMessageW, rbx, 0x1032, 0, &s_fmt_date  ; DTM_SETFORMATW
+    invoke SendMessageW, rbx, 0x1002, 1, 0            ; DTM_SETSYSTEMTIME, GDT_NONE: no limit
+    invoke tip_add, rbx, &s_tip_find_from
+    invoke mk, rsi, &cn_dtp, &s_empty, 2|WS_TABSTOP, ID_FIND_TO
+    mov rbx, rax
+    invoke SendMessageW, rbx, 0x1032, 0, &s_fmt_date
+    invoke SendMessageW, rbx, 0x1002, 1, 0
+    invoke tip_add, rbx, &s_tip_find_to
+    ; a calendar button next to each: opens the calendar of its date picker
+    invoke mk, rsi, &cn_button, &s_find_cal, WS_TABSTOP, ID_FIND_FROMCAL
+    mov rbx, rax
+    invoke SendMessageW, rbx, WM_SETFONT, [g_iconfont], 1
+    invoke tip_add, rbx, &s_tip_find_fromcal
+    invoke mk, rsi, &cn_button, &s_find_cal, WS_TABSTOP, ID_FIND_TOCAL
+    mov rbx, rax
+    invoke SendMessageW, rbx, WM_SETFONT, [g_iconfont], 1
+    invoke tip_add, rbx, &s_tip_find_tocal
     ; results: a details list like Explorer's; a click on a column header sorts by it
     invoke mk, rsi, &cn_lview, 0, LVS_REPORT|LVS_OWNERDATA|LVS_SHOWSELALWAYS|WS_TABSTOP|WS_BORDER, ID_FIND_LIST
     mov rbx, rax
@@ -1038,13 +1107,17 @@ home_proc:
     cmp eax, ID_FIND_CLOUD
     je .find_kind
     cmp eax, ID_FIND_DATE
-    je .find_kind
+    je .find_date
     cmp eax, ID_FIND_CLR
     je .find_clr
     cmp eax, ID_FIND_RESET
     je .find_reset
     cmp eax, ID_FIND_PBROWSE
     je .find_browse
+    cmp eax, ID_FIND_FROMCAL
+    je .find_cal
+    cmp eax, ID_FIND_TOCAL
+    je .find_cal
     cmp eax, ID_FIND_SELALL
     je .find_selall
     cmp eax, ID_FIND_COPY
@@ -1129,6 +1202,13 @@ home_proc:
     xor eax, eax
     EPILOG 192
 
+.find_date:                           ; the row of the two dates shows only with "기간 지정"
+    mov rax, r12
+    shr eax, 16
+    cmp eax, 1                        ; CBN_SELCHANGE
+    jne .def
+    invoke home_layout, rsi
+    jmp .find
 .find_kind:
     mov rax, r12
     shr eax, 16
@@ -1160,7 +1240,16 @@ home_proc:
     jmp .find
 .find_reset:                          ; every filter back to its first state; the name stays
     invoke home_find_reset, rsi
+    invoke home_layout, rsi
     jmp .find
+.find_cal:                            ; calendar button: open the calendar of the date picker left of it
+    sub eax, ID_FIND_FROMCAL-ID_FIND_FROM
+    invoke GetDlgItem, rsi, rax
+    mov rbx, rax
+    invoke SetFocus, rbx
+    invoke PostMessageW, rbx, 0x0100, 0x73, 0         ; WM_KEYDOWN, VK_F4: posted, the calendar runs its own loop
+    xor eax, eax
+    EPILOG 192
 .find_browse:                         ; choose the folder for the folder filter
     invoke home_find_browse, rsi
     test eax, eax
@@ -1214,6 +1303,10 @@ home_proc:
     EPILOG 192
 .notify:
     mov rax, [r13+NMH_ID]
+    cmp eax, ID_FIND_FROM
+    je .n_date
+    cmp eax, ID_FIND_TO
+    je .n_date
     cmp eax, ID_FIND_LIST
     jne .def
     mov eax, [r13+NMH_CODE]
@@ -1234,6 +1327,10 @@ home_proc:
     cmp eax, LVN_ODSTATECHANGED
     je .n_selchange
     jmp .def
+.n_date:
+    cmp dword [r13+NMH_CODE], -759    ; DTN_DATETIMECHANGE: a day was picked or typed, or its check box changed
+    jne .def
+    jmp .find
 .n_selchange:
     invoke home_find_update_chk_lbl, rsi
     xor eax, eax
@@ -1410,6 +1507,10 @@ home_find_reset:
     invoke SendMessageW, rax, 0x014E, 0, 0
     invoke GetDlgItem, rsi, ID_FIND_DATE
     invoke SendMessageW, rax, 0x014E, 0, 0
+    invoke GetDlgItem, rsi, ID_FIND_FROM
+    invoke SendMessageW, rax, 0x1002, 1, 0            ; DTM_SETSYSTEMTIME, GDT_NONE
+    invoke GetDlgItem, rsi, ID_FIND_TO
+    invoke SendMessageW, rax, 0x1002, 1, 0
     invoke GetDlgItem, rsi, ID_FIND_EXT
     invoke SetWindowTextW, rax, &s_empty
     invoke GetDlgItem, rsi, ID_FIND_PATH
@@ -1549,6 +1650,33 @@ home_find_drives:
 %define HF_LFT  1200                 ; FILETIME in local time
 %define HF_SYS  1208                 ; SYSTEMTIME (16) -> 1224
 %define HF_DAY  864000000000         ; a day in FILETIME units
+; hf_date(date picker, next) -> rax the start of the day it shows in local time, as a FILETIME (UTC); with
+;   next = 1 the start of the day after it. 0 when its check box is off (no limit).
+hf_date:
+    PROLOG 160
+    mov rsi, rcx
+    mov r12, rdx
+    invoke SendMessageW, rsi, 0x1001, 0, &rsp+128     ; DTM_GETSYSTEMTIME -> GDT_VALID (0)
+    test eax, eax
+    jnz .bad
+    mov qword [rsp+136], 0           ; hour, minute, second, millisecond
+    invoke SystemTimeToFileTime, &rsp+128, &rsp+112
+    test eax, eax
+    jz .bad
+    test r12, r12
+    jz .utc
+    mov rax, HF_DAY
+    add [rsp+112], rax
+.utc:
+    invoke LocalFileTimeToFileTime, &rsp+112, &rsp+120
+    test eax, eax
+    jz .bad
+    mov rax, [rsp+120]
+    EPILOG 160
+.bad:
+    xor eax, eax
+    EPILOG 160
+
 home_find:
     PROLOG 1232
     mov rsi, rcx
@@ -1602,7 +1730,8 @@ home_find:
     xor eax, eax
 .cld:
     mov [rsp+HF_FLT+28], eax         ; cloud storage: 0 included, 1 left out, 2 only
-    ; date: 0 any, 1 today, 2 the last 7 days, 3 the last 30 days, 4 this year, 5 more than a year ago
+    ; date: 0 any, 1 today, 2 the last 7 days, 3 the last 30 days, 4 this year, 5 more than a year ago,
+    ;       6 from the first date to the end of the second (either may be switched off)
     mov qword [rsp+HF_FLT+32], 0     ; modified at or after
     mov qword [rsp+HF_FLT+40], 0     ; modified before
     invoke GetDlgItem, rsi, ID_FIND_DATE
@@ -1610,6 +1739,8 @@ home_find:
     mov ebx, eax
     cmp ebx, 1
     jl .dnone
+    cmp ebx, 6
+    je .dcustom
     cmp ebx, 5
     jg .dnone
     invoke GetSystemTimeAsFileTime, &rsp+HF_NOW
@@ -1646,6 +1777,14 @@ home_find:
 .dold:
     mov rcx, 365*HF_DAY
     sub rax, rcx
+    mov [rsp+HF_FLT+40], rax
+    jmp .dnone
+.dcustom:
+    invoke GetDlgItem, rsi, ID_FIND_FROM
+    invoke hf_date, rax, 0
+    mov [rsp+HF_FLT+32], rax
+    invoke GetDlgItem, rsi, ID_FIND_TO
+    invoke hf_date, rax, 1
     mov [rsp+HF_FLT+40], rax
 .dnone:
     ; extensions typed: "pdf; *.docx , .txt" -> "pdf" "docx" "txt" "" (in place, never longer than the text)
