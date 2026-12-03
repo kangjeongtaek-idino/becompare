@@ -70,6 +70,9 @@ extern uint32_t th_lonly, th_ronly, th_conf;
 #define ID_FIND_TO 3031
 #define ID_FIND_FROMCAL 3034
 #define ID_FIND_TOCAL 3035
+#define ID_FIND_XEXT 3036
+#define ID_FIND_XPATH 3037
+#define ID_FIND_XBROWSE 3040
 #define ID_FIND_CLR 3021
 #define ID_FIND_PBROWSE 3022
 #define ID_FIND_SELALL 3023
@@ -627,6 +630,7 @@ static int filtered2(HWND home,const wchar_t*text,int kind,const wchar_t*ext,con
  SendMessageW(GetDlgItem(home,ID_FIND_CLOUD),CB_SETCURSEL,cloud,0);
  SendMessageW(GetDlgItem(home,ID_FIND_DATE),CB_SETCURSEL,0,0);
  SetWindowTextW(GetDlgItem(home,ID_FIND_EXT),ext);SetWindowTextW(GetDlgItem(home,ID_FIND_PATH),folder);
+ SetWindowTextW(GetDlgItem(home,ID_FIND_XEXT),L"");SetWindowTextW(GetDlgItem(home,ID_FIND_XPATH),L"");
  SetWindowTextW(GetDlgItem(home,ID_FIND_EDIT),text);
  SendMessageW(GetDlgItem(home,ID_FIND_BTN),BM_CLICK,0,0);
  return rows(home);
@@ -652,6 +656,13 @@ static int ranged(HWND home,int from,int to){
  filtered2(home,L"",1,L"",L"",0,0);
  SendMessageW(dc,CB_SETCURSEL,6,0);SendMessageW(home,WM_COMMAND,MAKEWPARAM(ID_FIND_DATE,CBN_SELCHANGE),(LPARAM)dc);
  pickDay(GetDlgItem(home,ID_FIND_FROM),from);pickDay(GetDlgItem(home,ID_FIND_TO),to);
+ SendMessageW(GetDlgItem(home,ID_FIND_BTN),BM_CLICK,0,0);
+ return rows(home);
+}
+/* every drive, with extensions and folders left out -> rows */
+static int excluded(HWND home,const wchar_t*text,int kind,const wchar_t*xext,const wchar_t*xdir){
+ filtered2(home,text,kind,L"",L"",0,0);
+ SetWindowTextW(GetDlgItem(home,ID_FIND_XEXT),xext);SetWindowTextW(GetDlgItem(home,ID_FIND_XPATH),xdir);
  SendMessageW(GetDlgItem(home,ID_FIND_BTN),BM_CLICK,0,0);
  return rows(home);
 }
@@ -783,7 +794,7 @@ static void findChecks(void){
  check(filtered(home,L"",0,L"bin",L"BETA")==1&&filtered(home,L"report",0,L"",L"alpha")==1,"folder filter with the other filters");
  check(filtered(home,L"",2,L"",L"alpha")==1,"folders only inside Alpha: Deep");
  check(filtered(home,L"",0,L"",L"no-such-folder")==0,"a folder text that no path contains gives no rows");
- {uint32_t f[12]={1,0,0,0,0,0,0,0,0,0,0,0};check(find_query2(L"",ids,10,f)==5,"searching the index directly with a filter agrees");}
+ {uint32_t f[16]={1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};check(find_query2(L"",ids,10,f)==5,"searching the index directly with a filter agrees");}
  /* drives: each listed tree is a row of the drive filter */
  {HWND d=GetDlgItem(home,ID_FIND_DRIVE);wchar_t n1[700]={0},n2[700]={0};
   check(SendMessageW(d,CB_GETCOUNT,0,0)==3,"the drive filter lists all drives and the two trees");
@@ -803,7 +814,7 @@ static void findChecks(void){
  check(filtered2(home,L"",2,L"",L"",0,2)==1,"the cloud folder itself counts as cloud");
  check(filtered2(home,L"",0,L"",L"",2,2)==0,"the second drive has nothing in the cloud");
  /* date: the files are 1 to 5 days old */
- {HWND dc=GetDlgItem(home,ID_FIND_DATE);RECT rc,rd2,rx2;FILETIME now;ULARGE_INTEGER u;uint64_t f[6]={1,0,0,0,0,0};
+ {HWND dc=GetDlgItem(home,ID_FIND_DATE);RECT rc,rd2,rx2;FILETIME now;ULARGE_INTEGER u;uint64_t f[8]={1,0,0,0,0,0,0,0};
   check(dc&&SendMessageW(dc,CB_GETCOUNT,0,0)==7,"the date filter has six periods and the chosen range");
   GetWindowRect(GetDlgItem(home,ID_FIND_CLOUD),&rc);GetWindowRect(dc,&rd2);GetWindowRect(GetDlgItem(home,ID_FIND_EXT),&rx2);
   check(rd2.left>=rc.right&&rx2.left>=rd2.right&&rd2.right-rd2.left>=60,"it sits between the cloud filter and the extensions");
@@ -843,6 +854,41 @@ static void findChecks(void){
    check(rows(home)==2,"a change of a date searches again without the button");}
   ranged(home,1,-1);SendMessageW(GetDlgItem(home,ID_FIND_RESET),BM_CLICK,0,0);
   check(SendMessageW(dc,CB_GETCURSEL,0,0)==0&&!shown(ef)&&!shown(et)&&!shown(GetDlgItem(home,ID_FIND_FROMCAL))&&!shown(GetDlgItem(home,ID_FIND_TOCAL))&&SendMessageW(ef,DTM_GETSYSTEMTIME,0,(LPARAM)&st)==GDT_NONE&&SendMessageW(et,DTM_GETSYSTEMTIME,0,(LPARAM)&st)==GDT_NONE,"reset switches the two dates off and hides them and their buttons");}
+ /* left out: extensions and folders. Files: Alpha\Report_2026.TXT, Alpha\Deep\(Korean).docx, Beta\report-draft.md,
+    Beta\other.bin, Gamma\zeta_note.log; folders: Alpha, Deep, Beta, Gamma */
+ {HWND xe=GetDlgItem(home,ID_FIND_XEXT),xp=GetDlgItem(home,ID_FIND_XPATH),xb=GetDlgItem(home,ID_FIND_XBROWSE);RECT rk,rxe,rxp,rxb,rl2;wchar_t v[1400],w2[1400];uint64_t f[8]={1,0,0,0,0,0,0,0};
+  check(xe&&xp&&xb,"Home has the fields of extensions and folders left out and their folder button");
+  check(excluded(home,L".",1,L"bin",L"")==4&&order(home,L"report-draft.md|Report_2026.TXT|" KO_DOC L"|zeta_note.log"),"an extension left out: every file but the .bin");
+  GetWindowRect(GetDlgItem(home,ID_FIND_KIND),&rk);GetWindowRect(xe,&rxe);GetWindowRect(xp,&rxp);GetWindowRect(xb,&rxb);GetWindowRect(list,&rl2);
+  check(shown(xe)&&shown(xp)&&shown(xb)&&rxe.top>=rk.top+16&&rxp.left>=rxe.right&&rxb.left>=rxp.right&&rxe.right-rxe.left>=60&&rxp.right-rxp.left>=40&&rxb.right-rxb.left>=16&&rxe.bottom<=rl2.top,"they are in a row of their own below the filters, above the list");
+  check(excluded(home,L".",1,L"*.BIN; .log",L"")==3,"several extensions left out, written with dots, stars and any case");
+  check(excluded(home,L"e",0,L"txt",L"")==5,"folders pass the extensions left out: Beta, Deep and three files");
+  check(excluded(home,L".",1,L"",L"beta")==3&&order(home,L"Report_2026.TXT|" KO_DOC L"|zeta_note.log"),"a folder left out: not the two files in Beta");
+  check(excluded(home,L"",2,L"",L"BETA")==3,"the folder itself is left out too: Alpha, Deep and Gamma remain");
+  check(excluded(home,L".",1,L"",L" Beta ; deep;")==2&&order(home,L"Report_2026.TXT|zeta_note.log"),"several folders left out, with spaces around them");
+  check(excluded(home,L".",1,L"md;bin",L"alpha")==1,"extensions and folders left out together: the .log file");
+  check(excluded(home,L".",1,L"",L"no-such-folder")==5&&excluded(home,L".",1,L"zip",L"")==5,"what matches nothing leaves nothing out");
+  check(filtered2(home,L"",0,L"md;bin",L"",0,0)==2&&(SetWindowTextW(xe,L"bin"),SendMessageW(GetDlgItem(home,ID_FIND_BTN),BM_CLICK,0,0),rows(home))==1,"an extension both wanted and left out is left out");
+  check(excluded(home,L"",0,L"bin",L"beta")==0&&shown(recent)&&!shown(list),"what is left out is not a search by itself: the recent sessions stay");
+  f[6]=(uint64_t)(uintptr_t)L"bin\0";check(find_query2(L"",ids,10,f)==4,"searching the index directly with an extension left out");
+  f[6]=0;f[7]=(uint64_t)(uintptr_t)L"BETA\0gamma\0";check(find_query2(L"",ids,10,f)==2,"and with two folders left out");
+  f[0]=0;f[7]=(uint64_t)(uintptr_t)L"alpha\0";check(find_query2(L"",ids,10,f)==0,"left out alone finds nothing");
+  /* typing in a field searches again by itself */
+  excluded(home,L".",1,L"",L"");SetWindowTextW(xp,L"gamma");
+  {int n=0;for(int i=0;i<40;i++){MSG m;while(PeekMessageW(&m,NULL,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}n=rows(home);if(n==4)break;Sleep(25);}
+   check(n==4,"a change of a field searches again without the button");}
+  /* the folder button adds the chosen folder to those left out */
+  excluded(home,L".",1,L"",L"");
+  swprintf(fakeFolder,700,L"%ls\\Beta",findRoot);browseCalls=0;SendMessageW(xb,BM_CLICK,0,0);
+  GetWindowTextW(xp,v,1400);check(browseCalls==1&&!_wcsicmp(v,fakeFolder)&&rows(home)==3,"the folder button puts the chosen folder into the folders left out and searches");
+  swprintf(w2,1400,L"%ls;%ls\\Alpha",fakeFolder,findRoot);swprintf(fakeFolder,700,L"%ls\\Alpha",findRoot);SendMessageW(xb,BM_CLICK,0,0);
+  GetWindowTextW(xp,v,1400);check(browseCalls==2&&!_wcsicmp(v,w2)&&rows(home)==1,"a second folder is added after a ;");
+  fakeFolder[0]=0;cancelFolder=1;SendMessageW(xb,BM_CLICK,0,0);cancelFolder=0;
+  GetWindowTextW(xp,v,1400);check(browseCalls==3&&!_wcsicmp(v,w2)&&rows(home)==1,"a cancelled folder dialog changes nothing");
+  check(!GetWindowTextLengthW(GetDlgItem(home,ID_FIND_PATH)),"and the folder filter is not touched by that button");
+  SetWindowTextW(xe,L"log");SendMessageW(GetDlgItem(home,ID_FIND_RESET),BM_CLICK,0,0);
+  check(!GetWindowTextLengthW(xe)&&!GetWindowTextLengthW(xp),"reset empties both fields");
+  search(home,L"");}
  /* the x in the name field, the reset button, the folder button */
  {HWND e=GetDlgItem(home,ID_FIND_EDIT),x=GetDlgItem(home,ID_FIND_CLR),rs=GetDlgItem(home,ID_FIND_RESET),pb=GetDlgItem(home,ID_FIND_PBROWSE),pe=GetDlgItem(home,ID_FIND_PATH);
   RECT re,rx,rr,rp,rpe;wchar_t v[700];

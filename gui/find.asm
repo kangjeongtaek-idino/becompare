@@ -89,6 +89,7 @@ fi_cloud:   resd FI_MAXCLOUD         ; ids of the cloud storage folders
 fs_key:     resq 1                   ; sort in progress
 fs_desc:    resq 1
 fq_pat:     resw 260                 ; folder filter of the running search, lower case
+fq_xpat:    resw 520                 ; folders left out by the running search: lower case texts, ended by an empty one
 fq_path:    resw 1100                ; folder path of the entry being checked
 fs_bufa:    resw 1100                ; folder paths of the two entries being compared
 fs_bufb:    resw 1100
@@ -371,6 +372,12 @@ find_path:
 ;   filter + 32 dq  modified at or after this time (FILETIME; 0 = no lower limit)
 ;   filter + 40 dq  modified before this time (FILETIME; 0 = no upper limit)
 ;                   with either limit set, items whose time is unknown (0) are left out
+;   filter + 48 dq  extensions left out: a list like that of + 8 (or 0); a file with one of them is not a
+;                   result. Folders and names without an extension pass.
+;   filter + 56 dq  folders left out: texts one after the other, any case, ended by an empty one (or 0). An
+;                   item is not a result when the path of the folder it is in - for a folder its own path -
+;                   contains one of them: such a folder and everything inside it.
+;                   What is left out narrows a search and never is one: alone it finds nothing.
 ;   The first `capacity` ids are stored; the whole index (or drive) is always scanned. With a filter the
 ;   text may be empty (every name that passes the filter); with nothing to look for the result is 0.
 ;   Searches run on the user interface thread only: the folder filter uses two static buffers.
@@ -382,10 +389,12 @@ find_path:
 %define FQ_CLOUD 2144
 %define FQ_TMIN  2152
 %define FQ_TMAX  2160
+%define FQ_XEXT  2168                ; extensions left out (or 0)
+%define FQ_XDIR  2176                ; characters of the list of folders left out in fq_xpat (0: none)
 find_query:
     xor r9d, r9d
 find_query2:
-    PROLOG 2176
+    PROLOG 2192
     mov rsi, rcx
     mov rdi, rdx
     mov r12d, r8d
@@ -412,6 +421,8 @@ find_query2:
     mov qword [rsp+FQ_CLOUD], 0
     mov qword [rsp+FQ_TMIN], 0
     mov qword [rsp+FQ_TMAX], 0
+    mov qword [rsp+FQ_XEXT], 0
+    mov qword [rsp+FQ_XDIR], 0
     mov rax, [fi_vis]
     mov [rsp+FQ_END], rax
     mov ebx, 1                       ; first id
@@ -423,6 +434,38 @@ find_query2:
     mov [rsp+FQ_TMIN], rax
     mov rax, [rsi+40]
     mov [rsp+FQ_TMAX], rax
+    mov rax, [rsi+48]                ; extensions left out
+    test rax, rax
+    jz .noxe
+    cmp word [rax], 0
+    je .noxe
+    mov [rsp+FQ_XEXT], rax
+.noxe:
+    mov rax, [rsi+56]                ; folders left out: a lower case copy of the list, at most 512 characters
+    test rax, rax
+    jz .noxd
+    lea r8, [fq_xpat]
+    xor ecx, ecx
+.xl:
+    cmp ecx, 512
+    jae .xld
+    movzx edx, word [rax+rcx*2]
+    test edx, edx
+    jz .xlz
+    movzx edx, word [r13+rdx*2]
+.xlst:
+    mov [r8+rcx*2], dx
+    inc ecx
+    jmp .xl
+.xlz:
+    test ecx, ecx
+    jz .xld                          ; an empty list
+    cmp word [r8+rcx*2-2], 0
+    jne .xlst                        ; the end of a text; an empty text ends the list
+.xld:
+    mov dword [r8+rcx*2], 0          ; ends a text that was cut short, and the list
+    mov [rsp+FQ_XDIR], rcx
+.noxd:
     mov eax, [rsi]
     mov [rsp+FQ_KIND], rax
     mov eax, [rsi+28]
@@ -551,7 +594,7 @@ find_query2:
     ; ---- extension: what follows the last dot of the name is one of the list
     mov rax, [rsp+FQ_EXT]
     test rax, rax
-    jz .cloud
+    jz .xext
     mov ecx, esi
 .dot:
     test ecx, ecx
@@ -582,7 +625,7 @@ find_query2:
     jmp .ec
 .eend:
     cmp ecx, edx
-    je .cloud
+    je .xext
 .eskip:
     cmp word [rax], 0
     je .esd
@@ -591,6 +634,55 @@ find_query2:
 .esd:
     add rax, 2
     jmp .el
+.xext:
+    ; ---- extensions left out: a file whose extension is one of the list is not a result
+    mov rax, [rsp+FQ_XEXT]
+    test rax, rax
+    jz .cloud
+    mov r8, [fi_ent]
+    mov rcx, rbx
+    shl rcx, FI_SHIFT
+    test word [r8+rcx+FI_FLAGS], 1
+    jnz .cloud                       ; a folder has no extension
+    mov ecx, esi
+.xdot:
+    test ecx, ecx
+    jz .cloud                        ; no dot: nothing to leave out
+    dec ecx
+    cmp word [r10+rcx*2], '.'
+    jne .xdot
+    lea r11, [r10+rcx*2+2]           ; extension
+    mov edx, esi
+    sub edx, ecx
+    dec edx                          ; its length
+    jz .cloud
+.xel:
+    cmp word [rax], 0
+    je .cloud                        ; end of the list: none of them
+    xor ecx, ecx
+.xec:
+    movzx r8d, word [rax+rcx*2]
+    test r8d, r8d
+    jz .xeend
+    cmp ecx, edx
+    jae .xeskip
+    movzx r9d, word [r11+rcx*2]
+    movzx r9d, word [r13+r9*2]
+    cmp r9d, r8d
+    jne .xeskip
+    inc ecx
+    jmp .xec
+.xeend:
+    cmp ecx, edx
+    je .next                         ; one of them: left out
+.xeskip:
+    cmp word [rax], 0
+    je .xesd
+    add rax, 2
+    jmp .xeskip
+.xesd:
+    add rax, 2
+    jmp .xel
 .cloud:
     ; ---- cloud storage: the item is, or is inside, one of the cloud folders
     cmp qword [rsp+FQ_CLOUD], 0
@@ -629,7 +721,7 @@ find_query2:
 .path:
     ; ---- folder: the path of the folder the item is in contains the filter text
     cmp qword [rsp+FQ_PLEN], 0
-    je .store
+    je .xpath
     mov r8, [fi_ent]
     mov rax, rbx
     shl rax, FI_SHIFT
@@ -651,7 +743,7 @@ find_query2:
     xor r9d, r9d
 .pc:
     cmp r9, [rsp+FQ_PLEN]
-    jae .store
+    jae .xpath
     lea rax, [r8+r9]
     movzx eax, word [r10+rax*2]
     movzx eax, word [r13+rax*2]
@@ -662,6 +754,61 @@ find_query2:
 .pn:
     inc r8d
     jmp .ps
+.xpath:
+    ; ---- folders left out: the path of the folder the item is in (of the item itself when it is a folder)
+    ;      contains none of the texts
+    cmp qword [rsp+FQ_XDIR], 0
+    je .store
+    mov r8, [fi_ent]
+    mov rax, rbx
+    shl rax, FI_SHIFT
+    mov esi, ebx
+    test word [r8+rax+FI_FLAGS], 1
+    jnz .xpf
+    mov esi, [r8+rax+FI_PARENT]
+    test esi, esi
+    jz .store
+.xpf:
+    invoke find_path, rsi, &fq_path, 1090
+    test eax, eax
+    jz .store
+    mov esi, eax                     ; length of the path
+    lea r10, [fq_path]
+    lea r11, [fq_xpat]               ; the text being tried
+.xpt:
+    cmp word [r11], 0
+    je .store                        ; end of the list: in none of those folders
+    xor edx, edx
+.xpl:
+    cmp word [r11+rdx*2], 0
+    je .xpld
+    inc edx
+    jmp .xpl
+.xpld:                               ; edx = length of the text
+    mov ecx, esi
+    sub ecx, edx                     ; last start
+    js .xpnext
+    xor r8d, r8d
+.xps:
+    cmp r8d, ecx
+    ja .xpnext
+    xor r9d, r9d
+.xpc:
+    cmp r9d, edx
+    jae .next                        ; the path contains it: left out
+    lea rax, [r8+r9]
+    movzx eax, word [r10+rax*2]
+    movzx eax, word [r13+rax*2]
+    cmp ax, [r11+r9*2]
+    jne .xpn
+    inc r9d
+    jmp .xpc
+.xpn:
+    inc r8d
+    jmp .xps
+.xpnext:
+    lea r11, [r11+rdx*2+2]
+    jmp .xpt
 .store:
     ; A removed folder also hides its descendants, regardless of entry order.
     cmp qword [fi_deleted], 0
@@ -690,10 +837,10 @@ find_query2:
     jmp .id
 .done:
     mov eax, ebp
-    EPILOG 2176
+    EPILOG 2192
 .zero:
     xor eax, eax
-    EPILOG 2176
+    EPILOG 2192
 
 ; find_forget(id): invalidate a confirmed missing item without moving indexed entries.
 find_forget:
