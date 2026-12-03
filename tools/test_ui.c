@@ -659,6 +659,15 @@ static int ranged(HWND home,int from,int to){
  SendMessageW(GetDlgItem(home,ID_FIND_BTN),BM_CLICK,0,0);
  return rows(home);
 }
+/* the session cards of Home that show */
+static int cardsShown(HWND home){int n=0;for(int id=1001;id<=1011;id++)n+=shown(GetDlgItem(home,id));return n;}
+/* client y of the middle of the splitter of Home: it lies 6 to 16 units above the search field, which is 26 high */
+static int splitY(HWND home){RECT r;POINT p;GetWindowRect(GetDlgItem(home,ID_FIND_EDIT),&r);p.x=r.left;p.y=r.top;ScreenToClient(home,&p);return p.y-(r.bottom-r.top)*11/26;}
+/* press at one height, move to another, release */
+static void splitDrag(HWND home,int from,int to){
+ SendMessageW(home,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(100,(WORD)(short)from));SendMessageW(home,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(100,(WORD)(short)to));
+ SendMessageW(home,WM_LBUTTONUP,0,MAKELPARAM(100,(WORD)(short)to));
+}
 /* every drive, with extensions and folders left out -> rows */
 static int excluded(HWND home,const wchar_t*text,int kind,const wchar_t*xext,const wchar_t*xdir){
  filtered2(home,text,kind,L"",L"",0,0);
@@ -731,7 +740,8 @@ static void findFixture(void){
  swprintf(cloud,700,L"%ls\\Beta",findRoot);SetEnvironmentVariableW(L"BC_FIND_CLOUD",cloud);
  /* what an earlier run left out: the two fields start with it */
  {wchar_t base[500],ini[600];GetEnvironmentVariableW(L"LOCALAPPDATA",base,500);swprintf(ini,600,L"%ls\\BeCompareAsm",base);SHCreateDirectoryExW(NULL,ini,NULL);wcscat(ini,L"\\settings.ini");
-  WritePrivateProfileStringW(L"Find",L"ExcludeExt",L"zzz;yyy",ini);WritePrivateProfileStringW(L"Find",L"ExcludeDir",L"no-such-dir;other",ini);WritePrivateProfileStringW(NULL,NULL,NULL,ini);}
+  WritePrivateProfileStringW(L"Find",L"ExcludeExt",L"zzz;yyy",ini);WritePrivateProfileStringW(L"Find",L"ExcludeDir",L"no-such-dir;other",ini);
+  WritePrivateProfileStringW(L"UI",L"HomeRows",L"1",ini);WritePrivateProfileStringW(NULL,NULL,NULL,ini);}
 }
 static void findChecks(void){
  HWND home=homeView();wchar_t want[900],label[200],t[1200];uint32_t ids[10];
@@ -742,6 +752,7 @@ static void findChecks(void){
  check(!shown(list)&&shown(recent)&&fi_state==0,"before a search the recent sessions are shown and nothing is listed");
  {wchar_t a[200]={0},b[600]={0};GetWindowTextW(GetDlgItem(home,ID_FIND_XEXT),a,200);GetWindowTextW(GetDlgItem(home,ID_FIND_XPATH),b,600);
   check(!wcscmp(a,L"zzz;yyy")&&!wcscmp(b,L"no-such-dir;other")&&shown(recent),"the fields of what is left out start with what the last run left in them, which is not a search");}
+ check(cardsShown(home)==9,"Home starts with the rows of cards the last run left hidden: the last row");
  search(home,L"report");
  for(int i=0;i<200&&fi_state!=2;i++)Sleep(50);
  check(fi_state==2,"the folder trees are listed");
@@ -859,6 +870,30 @@ static void findChecks(void){
    check(rows(home)==2,"a change of a date searches again without the button");}
   ranged(home,1,-1);SendMessageW(GetDlgItem(home,ID_FIND_RESET),BM_CLICK,0,0);
   check(SendMessageW(dc,CB_GETCURSEL,0,0)==0&&!shown(ef)&&!shown(et)&&!shown(GetDlgItem(home,ID_FIND_FROMCAL))&&!shown(GetDlgItem(home,ID_FIND_TOCAL))&&SendMessageW(ef,DTM_GETSYSTEMTIME,0,(LPARAM)&st)==GDT_NONE&&SendMessageW(et,DTM_GETSYSTEMTIME,0,(LPARAM)&st)==GDT_NONE,"reset switches the two dates off and hides them and their buttons");}
+ /* splitter between the cards and the file search: dragging it up hides rows of cards, the last row first */
+ {HWND e=GetDlgItem(home,ID_FIND_EDIT);RECT r0,r1,q0,q1;wchar_t sv[20];int pitch;
+  search(home,L"");
+  SendMessageW(home,WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(100,splitY(home)));
+  GetPrivateProfileStringW(L"UI",L"HomeRows",L"?",sv,20,g_ini);
+  check(cardsShown(home)==11&&!wcscmp(sv,L"0"),"a double click on the splitter shows every card again and stores that");
+  GetWindowRect(e,&r0);GetWindowRect(recent,&q0);
+  {int a=1<<30,b=1<<30;for(int id=1001;id<=1011;id++){RECT c;GetWindowRect(GetDlgItem(home,id),&c);if(c.top<a){b=a;a=c.top;}else if(c.top>a&&c.top<b)b=c.top;}pitch=b-a;}
+  check(pitch>=40&&pitch<400,"the cards are in rows");
+  splitDrag(home,splitY(home),splitY(home)-2*pitch);
+  GetWindowRect(e,&r1);GetWindowRect(recent,&q1);GetPrivateProfileStringW(L"UI",L"HomeRows",L"?",sv,20,g_ini);
+  check(cardsShown(home)==6&&shown(GetDlgItem(home,1001))&&r0.top-r1.top==2*pitch&&q0.top-q1.top==2*pitch&&q1.bottom-q1.top>=q0.bottom-q0.top&&!wcscmp(sv,L"2"),
+        "dragged up two rows: the last two rows of cards are hidden, the search and the list below move up, and it is stored");
+  splitDrag(home,splitY(home),splitY(home)-pitch/4);
+  check(cardsShown(home)==6,"a drag of less than half a row changes nothing");
+  splitDrag(home,splitY(home),-2000);
+  GetPrivateProfileStringW(L"UI",L"HomeRows",L"?",sv,20,g_ini);
+  check(cardsShown(home)==0&&shown(e)&&!wcscmp(sv,L"4"),"dragged to the top: no card, only the search");
+  splitDrag(home,splitY(home),splitY(home)+pitch);
+  check(cardsShown(home)==3,"dragged down a row: the first row of cards is back");
+  {int y=splitY(home);SendMessageW(home,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(100,(WORD)(short)(y-pitch)));SendMessageW(home,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(100,(WORD)(short)(y+3*pitch)));
+   SendMessageW(home,WM_LBUTTONUP,0,0);check(cardsShown(home)==3,"a drag that starts outside the splitter does nothing");}
+  SendMessageW(home,WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(100,splitY(home)));GetWindowRect(e,&r1);
+  check(cardsShown(home)==11&&r1.top==r0.top,"and a double click puts everything back");}
  /* left out: extensions and folders. Files: Alpha\Report_2026.TXT, Alpha\Deep\(Korean).docx, Beta\report-draft.md,
     Beta\other.bin, Gamma\zeta_note.log; folders: Alpha, Deep, Beta, Gamma */
  {HWND xe=GetDlgItem(home,ID_FIND_XEXT),xp=GetDlgItem(home,ID_FIND_XPATH),xb=GetDlgItem(home,ID_FIND_XBROWSE);RECT rk,rxe,rxp,rxb,rl2;wchar_t v[1400],w2[1400];uint64_t f[8]={1,0,0,0,0,0,0,0};
