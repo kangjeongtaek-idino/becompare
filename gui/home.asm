@@ -25,6 +25,7 @@ extern find_sort, find_time, find_size, find_flags, find_name, find_parent, find
 extern lv_dark_header, fmt_size, FileTimeToLocalFileTime, FileTimeToSystemTime, malloc
 extern SystemTimeToFileTime, LocalFileTimeToFileTime, g_iconfont
 extern browse_folder, GetWindowTextLengthW, SetWindowPos
+extern SetCapture, ReleaseCapture, SetCursor, LoadCursorW, GetCursorPos, SetClassLongPtrW, GetClassLongPtrW
 extern ShellExecuteW, CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu, ScreenToClient, GetWindowRect
 extern OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard, GlobalAlloc, GlobalLock, GlobalUnlock
 extern memcpy, memset, wcslen, CharLowerBuffW, set_status
@@ -265,6 +266,8 @@ WSTR sec_recent, "Recent"
 WSTR sec_find,   "Find"
 WSTR k_xext,     "ExcludeExt"
 WSTR k_xdir,     "ExcludeDir"
+WSTR k_hrows,    "HomeRows"
+WSTR f_hs_rows,  "%u"
 WSTR f_r,        "R%d"
 
 ; 11 Tool Titles
@@ -345,6 +348,16 @@ hf_ids:  resq 1                     ; ids of the search results, in the order sh
 hf_chk:  resq 1                     ; checked state (1 byte per item in hf_ids)
 hf_chk_cnt: resq 1                  ; count of checked items
 hf_only: resq 1                     ; row + 1 the next action is for alone (0: the checked / selected rows)
+; splitter between the session cards and the file search: dragging it up hides rows of cards, last row first
+hs_rows:  resq 1                    ; rows of cards hidden (0 .. 4); kept in the settings ([UI] HomeRows)
+hs_pitch: resq 1                    ; height of a row of cards and the gap below it
+hs_y:     resq 1                    ; the band that takes the mouse: top,
+hs_h:     resq 1                    ;   height,
+hs_x:     resq 1                    ;   left
+hs_w:     resq 1                    ;   and width (those of the grid)
+hs_drag:  resq 1                    ; 1 while it is dragged
+hs_y0:    resq 1                    ; y of the mouse when the drag began
+hs_up0:   resq 1                    ; how far up it was then, in pixels
 hf_xbuf: resw 512                   ; what was left out in the last run, read while the fields are made
 hf_n:    resq 1
 hf_state_il: resq 1                  ; state image list for checkboxes
@@ -636,6 +649,56 @@ home_layout:
     sub eax, r15d
     add eax, [rsp+120]
     mov ebp, eax                     ; bottom of buttons
+
+    ; 6a. Splitter: the file search moves up by whole rows of cards; the rows it takes the place of are hidden
+    mov ecx, r14d
+    add ecx, r15d
+    mov [hs_pitch], rcx              ; a row and its gap
+    mov rax, [hs_rows]
+    test rax, rax
+    jns .hs_lo
+    xor eax, eax
+.hs_lo:
+    cmp rax, 4
+    jbe .hs_hi
+    mov eax, 4
+.hs_hi:
+    mov [hs_rows], rax
+    imul eax, ecx
+    sub ebp, eax                     ; bottom of the rows that stay
+    xor edi, edi                     ; slot
+.hs_card:
+    cmp edi, 11
+    jae .hs_done
+    mov eax, edi
+    xor edx, edx
+    mov ecx, 3
+    div ecx                          ; eax = row of the slot (slots 9 and 10 are row 3)
+    mov ecx, 4
+    sub rcx, [hs_rows]               ; rows that stay
+    mov qword [rsp+232], 8           ; SW_SHOWNA
+    cmp eax, ecx
+    jb .hs_show
+    mov qword [rsp+232], 0           ; SW_HIDE
+.hs_show:
+    lea rax, [tool_order]
+    mov eax, [rax+rdi*4]
+    invoke GetDlgItem, rsi, rax
+    invoke ShowWindow, rax, [rsp+232]
+    inc edi
+    jmp .hs_card
+.hs_done:
+    mov ecx, 6
+    call scl
+    add eax, ebp
+    mov [hs_y], rax
+    mov ecx, 10
+    call scl
+    mov [hs_h], rax
+    mov eax, r12d
+    mov [hs_x], rax
+    mov eax, [rsp+128]
+    mov [hs_w], rax
 
     mov ecx, 22
     call scl
@@ -942,6 +1005,18 @@ home_proc:
     je .refresh
     cmp edi, WM_SETFOCUS
     je .focus
+    cmp edi, WM_LBUTTONDOWN
+    je .hs_down
+    cmp edi, 0x0200                  ; WM_MOUSEMOVE
+    je .hs_move
+    cmp edi, 0x0202                  ; WM_LBUTTONUP
+    je .hs_up
+    cmp edi, WM_LBUTTONDBLCLK
+    je .hs_dbl
+    cmp edi, 0x0215                  ; WM_CAPTURECHANGED
+    je .hs_lost
+    cmp edi, 0x0020                  ; WM_SETCURSOR
+    je .hs_cursor
 .def:
     invoke DefWindowProcW, rsi, rdi, r12, r13
     EPILOG 192
@@ -949,6 +1024,12 @@ home_proc:
 .create:
     mov rax, [r13]
     invoke SetWindowLongPtrW, rsi, GWLP_USERDATA, rax
+    invoke GetClassLongPtrW, rsi, -26                 ; GCL_STYLE
+    or rax, 8                                         ; CS_DBLCLKS: a double click on the splitter
+    invoke SetClassLongPtrW, rsi, -26, rax
+    invoke GetPrivateProfileIntW, &sec_ui, &k_hrows, 0, &g_ini
+    mov eax, eax
+    mov [hs_rows], rax                                ; rows of cards hidden in the last run (layout keeps it in 0 .. 4)
     invoke mk, rsi, &cn_static, &s_app_title, 0, ID_TITLE
     mov rbx, rax
     invoke SendMessageW, rbx, WM_SETFONT, [g_font_title], 1
@@ -1223,6 +1304,99 @@ home_proc:
     lea rbx, [rsp+96]
     invoke GetClientRect, rsi, rbx
     invoke FillRect, r12, rbx, [th_panelbrush]
+    invoke home_split_draw, r12
+    mov eax, 1
+    EPILOG 192
+
+; ---- splitter between the cards and the file search
+.hs_down:                             ; a press on the band starts a drag
+    mov rax, r13
+    shr rax, 16
+    movsx rbx, ax                     ; y of the mouse
+    mov rax, rbx
+    sub rax, [hs_y]
+    js .def
+    cmp rax, [hs_h]
+    jae .def
+    mov qword [hs_drag], 1
+    mov [hs_y0], rbx
+    mov rax, [hs_rows]
+    imul rax, [hs_pitch]
+    mov [hs_up0], rax
+    invoke SetCapture, rsi
+    xor eax, eax
+    EPILOG 192
+.hs_move:                             ; dragged: the row count follows the mouse, a row at a time
+    cmp qword [hs_drag], 0
+    je .def
+    mov rax, r13
+    shr rax, 16
+    movsx rbx, ax
+    mov rax, [hs_up0]
+    add rax, [hs_y0]
+    sub rax, rbx                      ; how far up it is now
+    jns .hsm_lo
+    xor eax, eax
+.hsm_lo:
+    mov rcx, [hs_pitch]
+    test rcx, rcx
+    jz .hsm_done
+    mov rdx, rcx
+    shr rdx, 1
+    add rax, rdx                      ; to the nearest row
+    xor edx, edx
+    div rcx
+    cmp rax, 4
+    jbe .hsm_hi
+    mov eax, 4
+.hsm_hi:
+    cmp rax, [hs_rows]
+    je .hsm_done
+    mov [hs_rows], rax
+    invoke home_layout, rsi
+    invoke InvalidateRect, rsi, 0, 1
+.hsm_done:
+    xor eax, eax
+    EPILOG 192
+.hs_up:                               ; released: where it is now is kept for the next run
+    cmp qword [hs_drag], 0
+    je .def
+    mov qword [hs_drag], 0
+    call ReleaseCapture
+    call home_split_save
+    xor eax, eax
+    EPILOG 192
+.hs_dbl:                              ; a double click on the band: every card again
+    mov rax, r13
+    shr rax, 16
+    movsx rbx, ax
+    sub rbx, [hs_y]
+    js .def
+    cmp rbx, [hs_h]
+    jae .def
+    mov qword [hs_rows], 0
+    invoke home_layout, rsi
+    invoke InvalidateRect, rsi, 0, 1
+    call home_split_save
+    xor eax, eax
+    EPILOG 192
+.hs_lost:
+    mov qword [hs_drag], 0
+    jmp .def
+.hs_cursor:                           ; over the band the pointer shows that it can be dragged up and down
+    cmp r12, rsi
+    jne .def
+    cmp r13w, 1                       ; HTCLIENT
+    jne .def
+    invoke GetCursorPos, &rsp+96
+    invoke ScreenToClient, rsi, &rsp+96
+    movsxd rax, dword [rsp+100]
+    sub rax, [hs_y]
+    js .def
+    cmp rax, [hs_h]
+    jae .def
+    invoke LoadCursorW, 0, 32645      ; IDC_SIZENS
+    invoke SetCursor, rax
     mov eax, 1
     EPILOG 192
 
@@ -1604,6 +1778,58 @@ home_find_reset:
     invoke GetDlgItem, rsi, ID_FIND_XPATH
     invoke SetWindowTextW, rax, &s_empty
     EPILOG 64
+
+; home_split_save(): keep the number of hidden rows of cards in the settings for the next run
+home_split_save:
+    PROLOG 128
+    invoke _snwprintf, &rsp+96, 8, &f_hs_rows, [hs_rows]
+    invoke WritePrivateProfileStringW, &sec_ui, &k_hrows, &rsp+96, &g_ini
+    EPILOG 128
+
+; home_split_draw(hdc): a line across the grid in the middle of the band, with a short grip at its centre
+home_split_draw:
+    PROLOG 160
+    mov r12, rcx
+    cmp qword [hs_w], 0
+    je .d
+    mov rax, [hs_h]
+    shr rax, 1
+    add rax, [hs_y]
+    mov r13, rax                     ; y of the line
+    mov eax, [th_card_border]
+    invoke CreateSolidBrush, rax
+    mov rbx, rax
+    mov rax, [hs_x]
+    mov [rsp+96], eax                ; RECT: left, top, right, bottom
+    add rax, [hs_w]
+    mov [rsp+104], eax
+    mov [rsp+100], r13d
+    lea eax, [r13+1]
+    mov [rsp+108], eax
+    invoke FillRect, r12, &rsp+96, rbx
+    invoke DeleteObject, rbx
+    mov eax, [th_same]
+    invoke CreateSolidBrush, rax
+    mov rbx, rax
+    mov ecx, 18
+    call scl
+    mov edi, eax                     ; half the width of the grip
+    mov rax, [hs_w]
+    shr rax, 1
+    add rax, [hs_x]                  ; centre
+    mov ecx, eax
+    sub ecx, edi
+    mov [rsp+96], ecx
+    add eax, edi
+    mov [rsp+104], eax
+    lea eax, [r13-1]
+    mov [rsp+100], eax
+    lea eax, [r13+2]
+    mov [rsp+108], eax
+    invoke FillRect, r12, &rsp+96, rbx
+    invoke DeleteObject, rbx
+.d:
+    EPILOG 160
 
 ; home_find_xsave(hwnd): keep the two fields of what is left out in the settings for the next run. Written
 ;   only when a text differs from what is stored.
