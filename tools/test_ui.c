@@ -65,6 +65,7 @@ extern uint32_t th_lonly, th_ronly, th_conf;
 #define ID_FIND_DRIVE 3018
 #define ID_FIND_CLOUD 3019
 #define ID_FIND_RESET 3020
+#define ID_FIND_DATE 3029
 #define ID_FIND_CLR 3021
 #define ID_FIND_PBROWSE 3022
 #define ID_FIND_SELALL 3023
@@ -620,8 +621,16 @@ static int filtered2(HWND home,const wchar_t*text,int kind,const wchar_t*ext,con
  SendMessageW(GetDlgItem(home,ID_FIND_KIND),CB_SETCURSEL,kind,0);
  SendMessageW(GetDlgItem(home,ID_FIND_DRIVE),CB_SETCURSEL,drive,0);
  SendMessageW(GetDlgItem(home,ID_FIND_CLOUD),CB_SETCURSEL,cloud,0);
+ SendMessageW(GetDlgItem(home,ID_FIND_DATE),CB_SETCURSEL,0,0);
  SetWindowTextW(GetDlgItem(home,ID_FIND_EXT),ext);SetWindowTextW(GetDlgItem(home,ID_FIND_PATH),folder);
  SetWindowTextW(GetDlgItem(home,ID_FIND_EDIT),text);
+ SendMessageW(GetDlgItem(home,ID_FIND_BTN),BM_CLICK,0,0);
+ return rows(home);
+}
+/* the files (kind 1) of every drive whose date is in the period (row of the date combo box) -> rows */
+static int dated(HWND home,const wchar_t*text,int period){
+ filtered2(home,text,1,L"",L"",0,0);
+ SendMessageW(GetDlgItem(home,ID_FIND_DATE),CB_SETCURSEL,period,0);
  SendMessageW(GetDlgItem(home,ID_FIND_BTN),BM_CLICK,0,0);
  return rows(home);
 }
@@ -753,7 +762,7 @@ static void findChecks(void){
  check(filtered(home,L"",0,L"bin",L"BETA")==1&&filtered(home,L"report",0,L"",L"alpha")==1,"folder filter with the other filters");
  check(filtered(home,L"",2,L"",L"alpha")==1,"folders only inside Alpha: Deep");
  check(filtered(home,L"",0,L"",L"no-such-folder")==0,"a folder text that no path contains gives no rows");
- {uint32_t f[8]={1,0,0,0,0,0,0,0};check(find_query2(L"",ids,10,f)==5,"searching the index directly with a filter agrees");}
+ {uint32_t f[12]={1,0,0,0,0,0,0,0,0,0,0,0};check(find_query2(L"",ids,10,f)==5,"searching the index directly with a filter agrees");}
  /* drives: each listed tree is a row of the drive filter */
  {HWND d=GetDlgItem(home,ID_FIND_DRIVE);wchar_t n1[700]={0},n2[700]={0};
   check(SendMessageW(d,CB_GETCOUNT,0,0)==3,"the drive filter lists all drives and the two trees");
@@ -772,6 +781,24 @@ static void findChecks(void){
  check(filtered2(home,L".",1,L"",L"",0,2)==2&&order(home,L"report-draft.md|other.bin"),"cloud only: the two files in Beta");
  check(filtered2(home,L"",2,L"",L"",0,2)==1,"the cloud folder itself counts as cloud");
  check(filtered2(home,L"",0,L"",L"",2,2)==0,"the second drive has nothing in the cloud");
+ /* date: the files are 1 to 5 days old */
+ {HWND dc=GetDlgItem(home,ID_FIND_DATE);RECT rc,rd2,rx2;FILETIME now;ULARGE_INTEGER u;uint64_t f[6]={1,0,0,0,0,0};
+  check(dc&&SendMessageW(dc,CB_GETCOUNT,0,0)==6,"the date filter has six periods");
+  GetWindowRect(GetDlgItem(home,ID_FIND_CLOUD),&rc);GetWindowRect(dc,&rd2);GetWindowRect(GetDlgItem(home,ID_FIND_EXT),&rx2);
+  check(rd2.left>=rc.right&&rx2.left>=rd2.right&&rd2.right-rd2.left>=60,"it sits between the cloud filter and the extensions");
+  check(dated(home,L".",0)==5,"any date: every file");
+  check(dated(home,L".",1)==0,"today: none, the newest file is a day old");
+  check(dated(home,L".",2)==5&&dated(home,L".",3)==5,"the last 7 and the last 30 days: every file");
+  check(dated(home,L".",5)==0,"more than a year ago: none");
+  check(dated(home,L"",2)==5&&shown(list)&&!shown(recent),"a period alone is a search: the list stays");
+  GetSystemTimeAsFileTime(&now);u.LowPart=now.dwLowDateTime;u.HighPart=now.dwHighDateTime;
+  uint64_t edge=u.QuadPart-(uint64_t)84*3600*10000000;                      /* three and a half days ago */
+  f[4]=edge;f[5]=0;check(find_query2(L"",ids,10,f)==3,"modified after a moment: the files of 1, 2 and 3 days");
+  f[4]=0;f[5]=edge;check(find_query2(L"",ids,10,f)==2,"modified before it: the files of 4 and 5 days");
+  f[4]=edge-(uint64_t)24*3600*10000000;f[5]=edge;check(find_query2(L"",ids,10,f)==1,"between two moments: the file of 4 days");
+  f[0]=0;f[4]=0;f[5]=1;check(find_query2(L"",ids,10,f)==0,"a period that holds nothing");
+  dated(home,L"report",1);SendMessageW(GetDlgItem(home,ID_FIND_RESET),BM_CLICK,0,0);
+  check(SendMessageW(dc,CB_GETCURSEL,0,0)==0&&rows(home)==2,"reset puts the date back to any date and searches again");}
  /* the x in the name field, the reset button, the folder button */
  {HWND e=GetDlgItem(home,ID_FIND_EDIT),x=GetDlgItem(home,ID_FIND_CLR),rs=GetDlgItem(home,ID_FIND_RESET),pb=GetDlgItem(home,ID_FIND_PBROWSE),pe=GetDlgItem(home,ID_FIND_PATH);
   RECT re,rx,rr,rp,rpe;wchar_t v[700];
