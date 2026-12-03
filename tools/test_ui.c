@@ -8,6 +8,9 @@
    "test_ui browse" opens the folder dialog from a window hanging off the screen and checks where it lands.
    "test_ui recover" checks the snapshots of modified panes and the recovery list of a start after a crash.
    "test_ui find" searches a small folder tree through the file search of the Home tab.
+   "test_ui tools" opens the three windows of the Tools menu: the processes that use a port (one is started
+   and ended for it), random values under every condition, the network information, the hosts file (a file of
+   the test, never the real one) and the network checks (ping, port, lookup, netstat, tracert of this computer).
    "test_ui findmft" lists the whole drive of the working folder by parsing its file table (needs administrator
    rights, skipped otherwise) and looks for a file created just before; "test_ui findusn" does the same with the
    file table enumerated instead (names only).
@@ -22,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <errno.h>
 extern int bc_winmain(HINSTANCE);
 extern uint64_t g_dark, g_nsess;
 extern void *g_sess[64];
@@ -1659,6 +1663,346 @@ static void recoverChecks(void){
  expectBoxes=1;boxAnswer=IDNO;
  PostMessageW(frame,WM_CLOSE,0,0);
 }
+/* ---- the Tools menu: processes that use a port, random values, network information (tools.c, tool_*.c) */
+static int toolsMode;
+static HWND toolWindow;static const wchar_t*toolClass;
+static BOOL CALLBACK onTool(HWND h,LPARAM p){wchar_t c[40];(void)p;GetClassNameW(h,c,40);if(!wcscmp(c,toolClass)){toolWindow=h;return FALSE;}return TRUE;}
+/* the window is ready once the frame is disabled: its controls are made and filled before that */
+static HWND toolOpen(int command,const wchar_t*cls){toolClass=cls;PostMessageW(frame,WM_COMMAND,command,0);
+ for(int i=0;i<200;i++){toolWindow=NULL;EnumThreadWindows(mainTid,onTool,0);if(toolWindow&&GetDlgItem(toolWindow,2)&&!IsWindowEnabled(frame))return toolWindow;Sleep(25);}return NULL;}
+static int toolClose(HWND h){PostMessageW(h,WM_COMMAND,2,0);for(int i=0;i<200&&IsWindow(h);i++)Sleep(25);return !IsWindow(h)&&IsWindowEnabled(frame);}
+static void toolPress(HWND dlg,int id){SendMessageW(dlg,WM_COMMAND,MAKEWPARAM(id,BN_CLICKED),(LPARAM)GetDlgItem(dlg,id));}
+static void toolTick(HWND dlg,int id,int on){SendDlgItemMessageW(dlg,id,BM_SETCHECK,on?BST_CHECKED:BST_UNCHECKED,0);toolPress(dlg,id);}
+static void toolPick(HWND dlg,int id,int item){SendDlgItemMessageW(dlg,id,CB_SETCURSEL,item,0);SendMessageW(dlg,WM_COMMAND,MAKEWPARAM(id,CBN_SELCHANGE),(LPARAM)GetDlgItem(dlg,id));}
+static wchar_t toolBuf[1<<18];
+static const wchar_t*toolText(HWND dlg,int id){toolBuf[0]=0;GetDlgItemTextW(dlg,id,toolBuf,1<<18);return toolBuf;}
+/* a box that was expected: how many appeared while that button was pressed */
+static int toolBoxes(HWND dlg,int id,int answer){expectBoxes=1;shownBoxes=0;boxAnswer=answer;lastBox[0]=0;toolPress(dlg,id);expectBoxes=0;boxAnswer=0;return shownBoxes;}
+/* "test_ui listen": listens on a port of this computer, says which one and waits to be ended */
+static int listenChild(void){
+ WSADATA d;struct sockaddr_in a;int n=sizeof a;SOCKET s;
+ if(WSAStartup(0x0202,&d))return 1;
+ s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);memset(&a,0,sizeof a);a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+ if(s==INVALID_SOCKET||bind(s,(struct sockaddr*)&a,sizeof a)||listen(s,1)||getsockname(s,(struct sockaddr*)&a,&n))return 1;
+ printf("%u\n",(unsigned)ntohs(a.sin_port));fflush(stdout);
+ Sleep(120000);return 0;
+}
+static unsigned listenHere(void){
+ WSADATA d;struct sockaddr_in a;int n=sizeof a;SOCKET s;
+ if(WSAStartup(0x0202,&d))return 0;
+ s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);memset(&a,0,sizeof a);a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+ if(s==INVALID_SOCKET||bind(s,(struct sockaddr*)&a,sizeof a)||listen(s,1)||getsockname(s,(struct sockaddr*)&a,&n))return 0;
+ return ntohs(a.sin_port);
+}
+/* starts this program as "listen" and reads the port it listens on */
+static HANDLE listenStart(unsigned*port,DWORD*pid){
+ wchar_t exe[600],cmd[700];HANDLE rd,wr;SECURITY_ATTRIBUTES sa={sizeof sa,NULL,TRUE};STARTUPINFOW si;PROCESS_INFORMATION pi;char text[32]={0};DWORD got=0,at=0;
+ *port=0;GetModuleFileNameW(NULL,exe,600);swprintf(cmd,700,L"\"%ls\" listen",exe);
+ if(!CreatePipe(&rd,&wr,&sa,0))return NULL;
+ SetHandleInformation(rd,HANDLE_FLAG_INHERIT,0);
+ memset(&si,0,sizeof si);si.cb=sizeof si;si.dwFlags=STARTF_USESTDHANDLES;si.hStdOutput=wr;si.hStdError=wr;si.hStdInput=NULL;
+ if(!CreateProcessW(exe,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW,NULL,NULL,&si,&pi)){CloseHandle(rd);CloseHandle(wr);return NULL;}
+ CloseHandle(wr);CloseHandle(pi.hThread);
+ while(at<31&&!strchr(text,'\n')&&ReadFile(rd,text+at,31-at,&got,NULL)&&got)at+=got;
+ CloseHandle(rd);*port=(unsigned)atoi(text);*pid=pi.dwProcessId;
+ return pi.hProcess;
+}
+static int tpRows(HWND dlg){return (int)SendDlgItemMessageW(dlg,103,LVM_GETITEMCOUNT,0,0);}
+static const wchar_t*tpCell(HWND dlg,int row,int col){static wchar_t t[6][600];LVITEMW it;memset(&it,0,sizeof it);it.iSubItem=col;it.pszText=t[col];it.cchTextMax=600;t[col][0]=0;SendDlgItemMessageW(dlg,103,LVM_GETITEMTEXTW,row,(LPARAM)&it);return t[col];}
+static void tpSelect(HWND dlg,int row,int on){LVITEMW it;memset(&it,0,sizeof it);it.stateMask=LVIS_SELECTED;it.state=on?LVIS_SELECTED:0;SendDlgItemMessageW(dlg,103,LVM_SETITEMSTATE,row,(LPARAM)&it);}
+static int tpRowOf(HWND dlg,DWORD pid){wchar_t t[32];swprintf(t,32,L"%lu",(unsigned long)pid);for(int i=0;i<tpRows(dlg);i++)if(!wcscmp(tpCell(dlg,i,3),t)&&!wcscmp(tpCell(dlg,i,0),L"TCP"))return i;return -1;}
+static int tpOnly(HWND dlg,unsigned port){wchar_t t[32];swprintf(t,32,L"%u",port);for(int i=0;i<tpRows(dlg);i++)if(wcscmp(tpCell(dlg,i,2),t))return 0;return 1;}
+static void tpQuery(HWND dlg,unsigned port){wchar_t t[16]=L"";if(port)swprintf(t,16,L"%u",port);SetDlgItemTextW(dlg,101,t);toolPress(dlg,1);}
+static void portChecks(void){
+ unsigned mine,theirs=0;DWORD childPid=0;HANDLE child=listenStart(&theirs,&childPid);wchar_t want[32];int row;
+ mine=listenHere();                                 /* after the other process started: it must not inherit this socket */
+ check(mine&&child&&theirs,"two listening ports for the test: one of this process, one of a process started for it");
+ HWND dlg=toolOpen(1080,L"BCToolPort");
+ check(dlg&&GetWindow(dlg,GW_OWNER)==frame&&!IsWindowEnabled(frame),"Tools > port opens its window over the disabled frame");
+ if(!dlg){if(child){TerminateProcess(child,1);CloseHandle(child);}return;}
+ {int a=0,b=0,sorted=1;unsigned last=0;swprintf(want,32,L"%u",mine);
+  for(int i=0;i<tpRows(dlg);i++){unsigned p=(unsigned)_wtoi(tpCell(dlg,i,2));if(p<last)sorted=0;last=p;if(p==mine)a++;if(p==theirs)b++;}
+  check(a>=1&&b>=1&&sorted,"it starts with every port in use, sorted by port, the two of the test among them");}
+ tpQuery(dlg,mine);
+ {wchar_t pid[32],exe[600];swprintf(pid,32,L"%lu",(unsigned long)GetCurrentProcessId());GetModuleFileNameW(NULL,exe,600);
+  row=tpRowOf(dlg,GetCurrentProcessId());
+  check(row>=0&&tpOnly(dlg,mine)&&!wcscmp(tpCell(dlg,row,1),L"127.0.0.1")&&!wcscmp(tpCell(dlg,row,2),want)&&!wcscmp(tpCell(dlg,row,3),pid)
+        &&!_wcsicmp(tpCell(dlg,row,4),wcsrchr(exe,L'\\')+1)&&!_wcsicmp(tpCell(dlg,row,5),exe),"a port number shows that port alone: protocol, address, port, process id, name and path of its process");}
+ check(toolBoxes(dlg,104,IDYES)==1&&wcsstr(lastBox,L"고르세요"),"ending with no row chosen only says to choose one");
+ tpSelect(dlg,row,1);
+ check(toolBoxes(dlg,104,IDYES)==1&&wcsstr(lastBox,L"자신")&&!(lastBoxFlags&MB_YESNO),"the application does not end itself: it says so and does not ask");
+ SetDlgItemTextW(dlg,101,L"70000");
+ check(toolBoxes(dlg,1,IDYES)==1&&wcsstr(lastBox,L"65535")&&tpRowOf(dlg,GetCurrentProcessId())==row,"a port number out of range is refused and the list stays");
+ tpQuery(dlg,theirs);
+ {wchar_t pid[32];swprintf(pid,32,L"%lu",(unsigned long)childPid);
+  row=tpRowOf(dlg,childPid);
+  check(row>=0&&tpOnly(dlg,theirs),"the port of the other process shows that process");
+  tpSelect(dlg,row,1);
+  check(toolBoxes(dlg,104,IDNO)==1&&(lastBoxFlags&15)==MB_YESNO&&wcsstr(lastBox,pid)&&WaitForSingleObject(child,300)==WAIT_TIMEOUT&&tpRowOf(dlg,childPid)==row,
+        "ending asks first, naming the process; answered No, the process goes on");
+  check(toolBoxes(dlg,104,IDYES)==1&&WaitForSingleObject(child,5000)==WAIT_OBJECT_0,"answered Yes, the process is ended");
+  check(tpRowOf(dlg,childPid)<0&&(tpRows(dlg)>0||wcsstr(toolText(dlg,105),L"없음")),"and the list, read again, shows the port free");}
+ tpQuery(dlg,0);
+ check(tpRows(dlg)>0,"an empty port number shows every port again");
+ check(toolClose(dlg),"Close (Escape) closes the window and gives the frame back");
+ if(child){TerminateProcess(child,1);CloseHandle(child);}
+}
+/* the values of the result, split at the separator */
+static int randValues(HWND dlg,const wchar_t*sep,wchar_t**out,int cap){
+ static wchar_t copy[1<<18];int n=0;wcscpy(copy,toolText(dlg,112));
+ if(!copy[0])return 0;
+ for(wchar_t*p=copy;p&&n<cap;){wchar_t*e=wcsstr(p,sep);if(e)*e=0;out[n++]=p;p=e?e+wcslen(sep):NULL;}
+ return n;
+}
+static void randSet(HWND dlg,const wchar_t*min,const wchar_t*max,const wchar_t*count){SetDlgItemTextW(dlg,101,min);SetDlgItemTextW(dlg,102,max);SetDlgItemTextW(dlg,109,count);}
+static int randOn(HWND dlg,int id){return IsWindowEnabled(GetDlgItem(dlg,id));}
+static void randChecks(void){
+ static wchar_t*v[10001];int n;
+ HWND dlg=toolOpen(1081,L"BCToolRand");
+ check(dlg&&!IsWindowEnabled(frame)&&!toolText(dlg,112)[0],"Tools > random opens its window with an empty result");
+ if(!dlg)return;
+ check(randOn(dlg,101)&&randOn(dlg,102)&&randOn(dlg,110)&&!randOn(dlg,103)&&!randOn(dlg,104)&&!randOn(dlg,105),"integers: the range and \"no value twice\" can be set, the fields of the other kinds cannot");
+ toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==10;for(int i=0;i<n;i++){wchar_t*e;long x=wcstol(v[i],&e,10);if(*e||x<1||x>100)ok=0;}
+  check(ok,"as it opens it makes 10 integers from 1 to 100, one on a line");}
+ randSet(dlg,L"1",L"6",L"3000");toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int seen[7]={0},ok=n==3000,all=1;for(int i=0;i<n;i++){wchar_t*e;long x=wcstol(v[i],&e,10);if(*e||x<1||x>6)ok=0;else seen[x]++;}
+  for(int k=1;k<=6;k++)if(seen[k]<300)all=0;
+  check(ok&&all,"3000 values from 1 to 6 stay in the range, both ends included, and each value comes up often");}
+ randSet(dlg,L"-5",L"-1",L"200");toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==200,lo=0,hi=0;for(int i=0;i<n;i++){long x=wcstol(v[i],NULL,10);if(x<-5||x>-1)ok=0;if(x==-5)lo=1;if(x==-1)hi=1;}
+  check(ok&&lo&&hi,"a range below zero");}
+ randSet(dlg,L"-9223372036854775808",L"9223372036854775807",L"20");toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==20,neg=0,big=0;for(int i=0;i<n;i++){wchar_t*e;errno=0;long long x=_wcstoi64(v[i],&e,10);if(*e||errno)ok=0;if(x<0)neg++;if(x>4294967296ll||x<-4294967296ll)big++;}
+  check(ok&&neg>0&&neg<20&&big>=18,"the whole range of 64-bit integers");}
+ randSet(dlg,L"1",L"100",L"100");toolTick(dlg,110,1);toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int seen[101]={0},ok=n==100,order=0;for(int i=0;i<n;i++){long x=wcstol(v[i],NULL,10);if(x<1||x>100||seen[x]++)ok=0;if(x!=i+1)order=1;}
+  check(ok&&order,"no value twice: 100 values from 1 to 100 are each of them once, not in order");}
+ randSet(dlg,L"1",L"1000000",L"2000");toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {static unsigned char seen[1000001];int ok=n==2000;memset(seen,0,sizeof seen);for(int i=0;i<n;i++){long x=wcstol(v[i],NULL,10);if(x<1||x>1000000||seen[x]++)ok=0;}
+  check(ok,"no value twice in a wide range");}
+ randSet(dlg,L"1",L"5",L"6");
+ {wchar_t before[200];wcsncpy(before,toolText(dlg,112),199);before[199]=0;
+  check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"중복 없이")&&!wcsncmp(before,toolText(dlg,112),wcslen(before)),"more different values than the range holds: refused, the result stays");}
+ toolTick(dlg,110,0);
+ randSet(dlg,L"9",L"3",L"5");check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"최소가 최대보다"),"a range the wrong way round is refused");
+ randSet(dlg,L"abc",L"3",L"5");check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"정수"),"a range that is not a number is refused");
+ randSet(dlg,L"1",L"3",L"0");check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"개수"),"none is not a count");
+ randSet(dlg,L"1",L"3",L"10001");check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"개수"),"nor is more than 10000");
+ /* the separator */
+ randSet(dlg,L"1",L"9",L"4");toolPick(dlg,111,1);toolPress(dlg,1);
+ {const wchar_t*t=toolText(dlg,112);check(wcslen(t)==7&&t[1]==L','&&t[3]==L','&&t[5]==L','&&!wcschr(t,L'\n'),"separated by commas");}
+ SendMessageW(dlg,WM_COMMAND,MAKEWPARAM(113,BN_CLICKED),0);
+ check(!wcscmp(clipText,toolText(dlg,112))&&wcslen(clipText)==7,"Copy puts the result on the clipboard");
+ toolPick(dlg,111,0);
+ /* decimals */
+ toolPick(dlg,100,1);
+ check(randOn(dlg,103)&&randOn(dlg,101)&&!randOn(dlg,110)&&!randOn(dlg,104),"decimals: the range and the number of digits");
+ randSet(dlg,L"-1.5",L"2.5",L"400");SetDlgItemTextW(dlg,103,L"3");toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==400,neg=0,pos=0;for(int i=0;i<n;i++){wchar_t*e;double x=wcstod(v[i],&e);const wchar_t*dot=wcschr(v[i],L'.');if(*e||!dot||wcslen(dot)!=4||x<-1.5||x>2.5)ok=0;if(x<0)neg++;if(x>1)pos++;}
+  check(ok&&neg>50&&pos>50,"400 decimals from -1.5 to 2.5 with three digits after the point");}
+ SetDlgItemTextW(dlg,103,L"0");randSet(dlg,L"0",L"1",L"50");toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==50;for(int i=0;i<n;i++)if(wcscmp(v[i],L"0")&&wcscmp(v[i],L"1"))ok=0;check(ok,"no digit after the point: whole numbers");}
+ /* strings */
+ toolPick(dlg,100,2);
+ check(randOn(dlg,104)&&randOn(dlg,105)&&randOn(dlg,108)&&!randOn(dlg,101)&&!randOn(dlg,103),"strings: the length and the kinds of characters");
+ SetDlgItemTextW(dlg,104,L"24");SetDlgItemTextW(dlg,109,L"30");toolTick(dlg,105,0);toolTick(dlg,106,0);toolTick(dlg,107,1);toolTick(dlg,108,0);toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==30;for(int i=0;i<n;i++)if(wcslen(v[i])!=24||wcsspn(v[i],L"0123456789")!=24)ok=0;check(ok&&wcscmp(v[0],v[1]),"30 strings of 24 digits");}
+ SetDlgItemTextW(dlg,104,L"4");SetDlgItemTextW(dlg,109,L"200");toolTick(dlg,105,1);toolTick(dlg,106,1);toolTick(dlg,108,1);toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==200;for(int i=0;i<n;i++){int u=0,l=0,d=0,s=0;if(wcslen(v[i])!=4)ok=0;for(wchar_t*p=v[i];*p;p++){if(*p>=L'A'&&*p<=L'Z')u++;else if(*p>=L'a'&&*p<=L'z')l++;else if(*p>=L'0'&&*p<=L'9')d++;else if(wcschr(L"!@#$%^&*()-_=+[]{};:,.?",*p))s++;else ok=0;}if(u!=1||l!=1||d!=1||s!=1)ok=0;}
+  check(ok,"every kind of character chosen is in each string: four characters of four kinds are one of each");}
+ toolTick(dlg,105,0);toolTick(dlg,106,0);toolTick(dlg,107,0);toolTick(dlg,108,0);
+ check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"문자 종류"),"no kind of character chosen is refused");
+ toolTick(dlg,105,1);SetDlgItemTextW(dlg,104,L"5000");
+ check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"길이"),"a length over 4096 is refused");
+ /* UUID */
+ toolPick(dlg,100,3);SetDlgItemTextW(dlg,109,L"50");
+ check(!randOn(dlg,101)&&!randOn(dlg,104)&&!randOn(dlg,105)&&!randOn(dlg,110),"UUID: nothing but the count");
+ toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==50;for(int i=0;i<n;i++){if(wcslen(v[i])!=36)ok=0;else for(int k=0;k<36;k++){wchar_t c=v[i][k];if(k==8||k==13||k==18||k==23?c!=L'-':!wcschr(L"0123456789abcdef",c))ok=0;}
+   if(ok&&(v[i][14]!=L'4'||!wcschr(L"89ab",v[i][19])))ok=0;for(int k=0;ok&&k<i;k++)if(!wcscmp(v[i],v[k]))ok=0;}
+  check(ok,"50 UUIDs of version 4, all different");}
+ /* bytes in hexadecimal */
+ toolPick(dlg,100,4);SetDlgItemTextW(dlg,104,L"8");SetDlgItemTextW(dlg,109,L"20");
+ check(randOn(dlg,104)&&!randOn(dlg,105)&&!wcscmp(toolText(dlg,126),L"바이트 수"),"hexadecimal: the length is a number of bytes");
+ toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==20;for(int i=0;i<n;i++)if(wcslen(v[i])!=16||wcsspn(v[i],L"0123456789abcdef")!=16)ok=0;check(ok&&wcscmp(v[0],v[1]),"20 times 8 bytes: 16 hexadecimal digits each");}
+ /* tokens and secret keys: random bytes in Base64URL and in Base64 */
+ toolPick(dlg,100,5);
+ check(randOn(dlg,104)&&!randOn(dlg,105)&&!randOn(dlg,101)&&!wcscmp(toolText(dlg,104),L"32")&&!wcscmp(toolText(dlg,126),L"바이트 수"),"token: choosing it sets 32 bytes");
+ toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==20,minus=0;for(int i=0;i<n;i++){if(wcslen(v[i])!=43||wcsspn(v[i],L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")!=43)ok=0;if(wcspbrk(v[i],L"-_"))minus=1;for(int k=0;k<i;k++)if(!wcscmp(v[i],v[k]))ok=0;}
+  check(ok&&minus,"20 tokens of 32 bytes: 43 characters of Base64URL each, no padding, all different");}
+ toolPick(dlg,100,6);toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==20,plus=0;for(int i=0;i<n;i++){if(wcslen(v[i])!=44||v[i][43]!=L'='||wcsspn(v[i],L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")!=43)ok=0;if(wcspbrk(v[i],L"+/"))plus=1;}
+  check(ok&&plus&&wcscmp(v[0],v[1]),"20 secret keys of 32 bytes: 44 characters of Base64 each, padded");}
+ SetDlgItemTextW(dlg,104,L"30");toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==20;for(int i=0;i<n;i++)if(wcslen(v[i])!=40||wcschr(v[i],L'='))ok=0;check(ok,"30 bytes need no padding: 40 characters");}
+ SetDlgItemTextW(dlg,104,L"1");toolPress(dlg,1);n=randValues(dlg,L"\r\n",v,10001);
+ {int ok=n==20;for(int i=0;i<n;i++)if(wcslen(v[i])!=4||wcscmp(v[i]+2,L"==")||!wcschr(L"AQgw",v[i][1]))ok=0;check(ok,"one byte: two characters and two of padding");}
+ SetDlgItemTextW(dlg,104,L"0");
+ check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"바이트 수"),"no byte at all is refused");
+ toolPick(dlg,100,0);
+ check(randOn(dlg,101)&&!randOn(dlg,104)&&!wcscmp(toolText(dlg,126),L"길이"),"back to integers");
+ check(toolClose(dlg),"Close closes the window and gives the frame back");
+}
+static void netChecks(void){
+ wchar_t name[300],want[340];DWORD n=300;
+ HWND dlg=toolOpen(1082,L"BCToolNet");
+ check(dlg&&!IsWindowEnabled(frame),"Tools > network opens its window");
+ if(!dlg)return;
+ GetComputerNameW(name,&n);swprintf(want,340,L"컴퓨터 이름: %ls\r\n",name);
+ check(!wcsncmp(toolText(dlg,101),want,wcslen(want)),"it starts with the name of the computer");
+ check(!wcsstr(toolText(dlg,101),L"127.0.0.1")&&!wcsstr(toolText(dlg,101),L"루프백")&&!wcsstr(toolText(dlg,101),L"연결 끊김"),"as it opens it shows connected adapters only, not the loopback adapter");
+ toolTick(dlg,100,1);
+ {const wchar_t*t=toolText(dlg,101);const wchar_t*lo=wcsstr(t,L"종류: 루프백");
+  check(lo&&wcsstr(lo,L"IPv4: 127.0.0.1/8 (서브넷 마스크 255.0.0.0)"),"with every adapter: the loopback adapter, its addresses with prefix length and subnet mask");}
+ SetDlgItemTextW(dlg,101,L"");toolPress(dlg,1);
+ check(!wcsncmp(toolText(dlg,101),want,wcslen(want))&&wcsstr(toolText(dlg,101),L"127.0.0.1"),"Refresh reads it again");
+ SendMessageW(dlg,WM_COMMAND,MAKEWPARAM(102,BN_CLICKED),0);
+ check(!wcsncmp(clipText,want,wcslen(want)),"Copy puts the text on the clipboard");
+ toolTick(dlg,100,0);
+ check(!wcsstr(toolText(dlg,101),L"127.0.0.1"),"and connected adapters only again");
+ check(toolClose(dlg),"Close closes the window and gives the frame back");
+}
+/* the hosts file of the test (BC_HOSTS_FILE): the real one is never opened */
+static wchar_t hostsFile[600];
+static const char hostsStart[]="# Copyright sample\r\n#\r\n# 102.54.94.97 rhino.acme.com # source server\r\n127.0.0.1       localhost\r\n\r\n10.0.0.5  api.test web.test   # two names\r\n#192.168.1.9 off.test\r\nnot an entry line here";
+static void hostsFixture(void){
+ GetFullPathNameW(L"tools_hosts",600,hostsFile,NULL);
+ FILE*f=_wfopen(hostsFile,L"wb");fwrite(hostsStart,1,sizeof hostsStart-1,f);fclose(f);
+ SetEnvironmentVariableW(L"BC_HOSTS_FILE",hostsFile);
+}
+static int hostsIs(const wchar_t*file,const char*want){static char b[8192];FILE*f=_wfopen(file,L"rb");if(!f)return 0;size_t n=fread(b,1,8191,f);fclose(f);b[n]=0;return n==strlen(want)&&!memcmp(b,want,n);}
+static int hsRows(HWND dlg){return (int)SendDlgItemMessageW(dlg,101,LVM_GETITEMCOUNT,0,0);}
+static const wchar_t*hsCell(HWND dlg,int row,int col){static wchar_t t[3][600];LVITEMW it;memset(&it,0,sizeof it);it.iSubItem=col;it.pszText=t[col];it.cchTextMax=600;t[col][0]=0;SendDlgItemMessageW(dlg,101,LVM_GETITEMTEXTW,row,(LPARAM)&it);return t[col];}
+static int hsOn(HWND dlg,int row){return (SendDlgItemMessageW(dlg,101,LVM_GETITEMSTATE,row,LVIS_STATEIMAGEMASK)>>12)==2;}
+static void hsTick(HWND dlg,int row,int on){LVITEMW it;memset(&it,0,sizeof it);it.stateMask=LVIS_STATEIMAGEMASK;it.state=INDEXTOSTATEIMAGEMASK(on?2:1);SendDlgItemMessageW(dlg,101,LVM_SETITEMSTATE,row,(LPARAM)&it);}
+static void hsSelect(HWND dlg,int row,int on){LVITEMW it;memset(&it,0,sizeof it);it.stateMask=LVIS_SELECTED;it.state=on?LVIS_SELECTED:0;SendDlgItemMessageW(dlg,101,LVM_SETITEMSTATE,row,(LPARAM)&it);}
+static int hsIs(HWND dlg,int row,int on,const wchar_t*ip,const wchar_t*names,const wchar_t*note){return hsOn(dlg,row)==on&&!wcscmp(hsCell(dlg,row,0),ip)&&!wcscmp(hsCell(dlg,row,1),names)&&!wcscmp(hsCell(dlg,row,2),note);}
+static void hsFields(HWND dlg,const wchar_t*ip,const wchar_t*names,const wchar_t*note){SetDlgItemTextW(dlg,103,ip);SetDlgItemTextW(dlg,105,names);SetDlgItemTextW(dlg,107,note);}
+/* Close, with the answer to the question it may ask; -> how many boxes it showed */
+static int hsClose(HWND dlg,int answer){expectBoxes=1;shownBoxes=0;boxAnswer=answer;lastBox[0]=0;SendMessageW(dlg,WM_COMMAND,2,0);expectBoxes=0;boxAnswer=0;return shownBoxes;}
+static int toolGone(HWND h){for(int i=0;i<400&&IsWindow(h);i++)Sleep(25);return !IsWindow(h)&&IsWindowEnabled(frame);}
+static void hostsChecks(void){
+ static const char saved[]="# Copyright sample\r\n#\r\n# 102.54.94.97 rhino.acme.com # source server\r\n# 127.0.0.1\tlocalhost\r\n\r\n10.0.0.5  api.test web.test   # two names\r\n192.168.1.9\toff.test\r\nnot an entry line here\r\n"
+  "10.1.2.3\ta.dev\t# dev box\r\n10.1.2.3\tc.dev\t# dev box\r\n10.1.2.3\tapi.test\t# dev box\r\n10.1.2.3\tnew.dev\r\n::1\tsix.dev\r\n";
+ wchar_t bak[620];swprintf(bak,620,L"%ls.bak",hostsFile);
+ HWND dlg=toolOpen(1083,L"BCToolHosts");
+ check(dlg&&!IsWindowEnabled(frame)&&!wcscmp(toolText(dlg,100),hostsFile),"Tools > hosts opens its window and names the file");
+ if(!dlg)return;
+ check(hsRows(dlg)==4&&hsIs(dlg,0,0,L"102.54.94.97",L"rhino.acme.com",L"source server")&&hsIs(dlg,1,1,L"127.0.0.1",L"localhost",L"")
+       &&hsIs(dlg,2,1,L"10.0.0.5",L"api.test web.test",L"two names")&&hsIs(dlg,3,0,L"192.168.1.9",L"off.test",L""),
+       "the entries of the file are the rows: address, names, note; a commented-out entry is a row that is off; other lines are no rows");
+ hsFields(dlg,L" 10.1.2.3 ",L"a.dev, b.dev\r\nc.dev   api.test;",L"dev box");toolPress(dlg,1);
+ check(hsRows(dlg)==8&&hsIs(dlg,4,1,L"10.1.2.3",L"a.dev",L"dev box")&&hsIs(dlg,5,1,L"10.1.2.3",L"b.dev",L"dev box")&&hsIs(dlg,6,1,L"10.1.2.3",L"c.dev",L"dev box")&&hsIs(dlg,7,1,L"10.1.2.3",L"api.test",L"dev box")
+       &&wcsstr(toolText(dlg,110),L"4개 추가")&&!toolText(dlg,105)[0],"several names at once - separated by commas, blanks, line ends - are a row each for that address");
+ check(hostsIs(hostsFile,hostsStart),"nothing is written before Save");
+ hsFields(dlg,L"10.1.2.3",L"A.DEV new.dev",L"");toolPress(dlg,1);
+ check(hsRows(dlg)==9&&hsIs(dlg,8,1,L"10.1.2.3",L"new.dev",L"")&&wcsstr(toolText(dlg,110),L"1개 추가")&&wcsstr(toolText(dlg,110),L"1개는 건너뜀"),"a name that has that address already is not added twice");
+ hsFields(dlg,L"10.1.2.3",L"ok.dev bad!name",L"");
+ check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"bad!name")&&hsRows(dlg)==9,"a list with a name that is not a host name adds nothing and names it");
+ hsFields(dlg,L"10.1.2.3",L"\xD55C\xAE00.dev",L"");
+ check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"xn--")&&hsRows(dlg)==9,"a name in Korean is refused, with the hint to write it in punycode");
+ hsFields(dlg,L"999.1.1.1",L"x.dev",L"");
+ check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"IP 주소")&&hsRows(dlg)==9,"an address that is none is refused");
+ hsFields(dlg,L"10.1.2.3",L"  \r\n ",L"");
+ check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"도메인 이름을 넣으세요")&&hsRows(dlg)==9,"no name at all is refused");
+ hsFields(dlg,L"::1",L"six.dev",L"");toolPress(dlg,1);
+ check(hsRows(dlg)==10&&hsIs(dlg,9,1,L"::1",L"six.dev",L""),"an IPv6 address");
+ check(toolBoxes(dlg,108,IDOK)==1&&wcsstr(lastBox,L"고르세요")&&hsRows(dlg)==10,"Delete with no row chosen only says to choose one");
+ hsSelect(dlg,5,1);toolPress(dlg,108);
+ check(hsRows(dlg)==9&&hsIs(dlg,5,1,L"10.1.2.3",L"c.dev",L"dev box")&&wcsstr(toolText(dlg,110),L"1개 삭제"),"Delete removes the chosen row");
+ hsTick(dlg,1,0);hsTick(dlg,3,1);
+ toolPress(dlg,109);
+ check(hostsIs(hostsFile,saved),"Save writes it: a row switched off is commented out, one switched on is a plain entry, new rows are at the end, and every other line is as it was");
+ check(hostsIs(bak,hostsStart)&&wcsstr(toolText(dlg,110),L"hosts.bak"),"the file as it was is kept as hosts.bak");
+ check(hsRows(dlg)==9&&hsIs(dlg,1,0,L"127.0.0.1",L"localhost",L"")&&hsIs(dlg,3,1,L"192.168.1.9",L"off.test",L"")&&hsIs(dlg,8,1,L"::1",L"six.dev",L""),"and the list shows the file again");
+ check(hsClose(dlg,IDYES)==0&&toolGone(dlg),"with nothing to save, Close just closes");
+ /* closing with changes that were not saved */
+ dlg=toolOpen(1083,L"BCToolHosts");
+ if(!dlg){check(0,"Tools > hosts opens again");return;}
+ hsTick(dlg,1,1);
+ check(hsClose(dlg,IDCANCEL)==1&&(lastBoxFlags&15)==MB_YESNOCANCEL&&IsWindow(dlg)&&!IsWindowEnabled(frame)&&hsOn(dlg,1),"Close with a change asks whether to save; Cancel keeps the window and the change");
+ check(hsClose(dlg,IDNO)==1&&toolGone(dlg)&&hostsIs(hostsFile,saved),"No closes without writing");
+ dlg=toolOpen(1083,L"BCToolHosts");
+ if(!dlg){check(0,"Tools > hosts opens a third time");return;}
+ check(hsRows(dlg)==9&&!hsOn(dlg,1),"the change that was not saved is gone");
+ hsFields(dlg,L"10.9.9.9",L"last.dev",L"");toolPress(dlg,1);
+ hsFields(dlg,L"10.9.9.9",L"dropped.dev",L"");toolPress(dlg,1);
+ check(toolBoxes(dlg,111,IDNO)==1&&hsRows(dlg)==11,"Read again asks before it drops changes; No keeps them");
+ hsSelect(dlg,10,1);toolPress(dlg,108);
+ {static char want[4096];snprintf(want,4096,"%s10.9.9.9\tlast.dev\r\n",saved);
+  check(hsClose(dlg,IDYES)==1&&toolGone(dlg)&&hostsIs(hostsFile,want)&&hostsIs(bak,saved),"Yes saves and closes");}
+}
+/* runs one check of the network window and waits for it to end; -> 1: it ended in time */
+static int ncDone(HWND dlg,int ms){for(int i=0;i<ms/50;i++){const wchar_t*t=toolText(dlg,106);if(!wcsncmp(t,L"끝남",2)||!wcsncmp(t,L"중지됨",3))return 1;Sleep(50);}return 0;}
+static int ncRun(HWND dlg,int kind,const wchar_t*host,unsigned port,int ms){
+ wchar_t p[16]=L"";if(port)swprintf(p,16,L"%u",port);
+ toolPick(dlg,100,kind);SetDlgItemTextW(dlg,101,host);SetDlgItemTextW(dlg,102,p);SetDlgItemTextW(dlg,106,L"");toolPress(dlg,1);
+ return ncDone(dlg,ms);
+}
+static int ncCount(const wchar_t*t,const wchar_t*what){int n=0;for(const wchar_t*p=t;(p=wcsstr(p,what));p+=wcslen(what))n++;return n;}
+static void netcheckChecks(void){
+ unsigned open=listenHere(),closed;wchar_t key[16];
+ {struct sockaddr_in a;int n=sizeof a;SOCKET s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);memset(&a,0,sizeof a);a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+  bind(s,(struct sockaddr*)&a,sizeof a);getsockname(s,(struct sockaddr*)&a,&n);closed=ntohs(a.sin_port);closesocket(s);}     /* a port nobody listens on */
+ HWND dlg=toolOpen(1084,L"BCToolNetCheck");
+ check(dlg&&!IsWindowEnabled(frame)&&open&&closed,"Tools > network check opens its window");
+ if(!dlg)return;
+ check(randOn(dlg,101)&&!randOn(dlg,102)&&randOn(dlg,1)&&!randOn(dlg,103),"ping: a host and no port; Stop only while something runs");
+ check(ncRun(dlg,0,L"127.0.0.1",0,30000),"ping of this computer ends");
+ {const wchar_t*t=toolText(dlg,104);
+  check(!wcsncmp(t,L"> ping.exe -n 4 127.0.0.1\r\n",27)&&ncCount(t,L"127.0.0.1")>=5&&!wcscmp(toolText(dlg,106),L"끝남 (종료 코드 0)")&&randOn(dlg,1)&&!randOn(dlg,103),
+        "it shows the command, what ping printed - four answers - and how it ended");}
+ SendMessageW(dlg,WM_COMMAND,MAKEWPARAM(105,BN_CLICKED),0);
+ check(!wcsncmp(clipText,L"> ping.exe",10),"Copy puts the output on the clipboard");
+ SetDlgItemTextW(dlg,104,L"kept");
+ SetDlgItemTextW(dlg,101,L"a b");check(toolBoxes(dlg,1,IDOK)==1&&!wcscmp(toolText(dlg,104),L"kept"),"a host with a blank is refused and nothing runs");
+ SetDlgItemTextW(dlg,101,L"-t");check(toolBoxes(dlg,1,IDOK)==1&&!wcscmp(toolText(dlg,104),L"kept"),"a host that would be an option is refused");
+ SetDlgItemTextW(dlg,101,L"x&calc");check(toolBoxes(dlg,1,IDOK)==1&&!wcscmp(toolText(dlg,104),L"kept"),"a host that would be a second command is refused");
+ SetDlgItemTextW(dlg,101,L"");check(toolBoxes(dlg,1,IDOK)==1,"no host is refused");
+ /* does a port answer */
+ toolPick(dlg,100,1);
+ check(randOn(dlg,101)&&randOn(dlg,102),"port check: a host and a port");
+ SetDlgItemTextW(dlg,101,L"127.0.0.1");SetDlgItemTextW(dlg,102,L"");
+ check(toolBoxes(dlg,1,IDOK)==1&&wcsstr(lastBox,L"포트 번호"),"without a port it is refused");
+ check(ncRun(dlg,1,L"127.0.0.1",open,15000)&&wcsstr(toolText(dlg,104),L"연결 성공")&&wcsstr(toolText(dlg,104),L"열려 있음")&&!wcscmp(toolText(dlg,106),L"끝남 (종료 코드 0)"),
+       "a port that is listened on: connected, the port is open");
+ check(ncRun(dlg,1,L"127.0.0.1",closed,15000)&&wcsstr(toolText(dlg,104),L"실패")&&wcsstr(toolText(dlg,104),L"연결 실패")&&!wcsstr(toolText(dlg,104),L"연결 성공")&&!wcscmp(toolText(dlg,106),L"끝남 (종료 코드 1)"),
+       "a port nobody listens on: no connection");
+ check(ncRun(dlg,1,L"no-such-host.invalid",80,30000)&&wcsstr(toolText(dlg,104),L"이름을 찾지 못했습니다"),"a host that does not exist: the name is not found");
+ /* the connections of this computer */
+ toolPick(dlg,100,4);
+ check(!randOn(dlg,101)&&randOn(dlg,102)&&!wcscmp(toolText(dlg,122),L"포트(선택)"),"netstat: no host, the port is a filter that may be left empty");
+ check(ncRun(dlg,4,L"",open,30000),"netstat with a port ends");
+ {const wchar_t*t=toolText(dlg,104);int ok=1,rows=0;wchar_t pid[32];swprintf(key,16,L":%u ",open);swprintf(pid,32,L"%lu",(unsigned long)GetCurrentProcessId());
+  for(const wchar_t*p=t;p&&*p;){const wchar_t*e=wcsstr(p,L"\r\n");size_t n=e?(size_t)(e-p):wcslen(p);static wchar_t line[600];wcsncpy(line,p,n<599?n:599);line[n<599?n:599]=0;
+   if(wcsstr(line,L"TCP")||wcsstr(line,L"UDP")){rows++;if(!wcsstr(line,key))ok=0;}p=e?e+2:NULL;}
+  check(!wcsncmp(t,L"> netstat.exe -ano\r\n",20)&&ok&&rows>=1&&wcsstr(t,L"127.0.0.1")&&wcsstr(t,pid),"only the connections of that port are shown: the listening one of this process, with its process id");}
+ check(ncRun(dlg,4,L"",0,30000)&&ncCount(toolText(dlg,104),L"TCP")>3,"netstat without a port shows every connection");
+ /* a name lookup: the system (with the hosts file), then the DNS server */
+ check(ncRun(dlg,2,L"localhost",0,60000),"a lookup ends");
+ {const wchar_t*t=toolText(dlg,104);const wchar_t*sys=wcsstr(t,L"[시스템 해석"),*dns=wcsstr(t,L"[DNS 서버 조회");
+  check(sys&&dns&&sys<dns&&(wcsstr(sys,L"    127.0.0.1\r\n")||wcsstr(sys,L"    ::1\r\n"))&&wcsstr(dns,L"> nslookup.exe localhost"),"it shows what the system resolves the name to, then what nslookup says");}
+ /* the route */
+ check(ncRun(dlg,3,L"127.0.0.1",0,60000)&&!wcsncmp(toolText(dlg,104),L"> tracert.exe -d -w 2000 127.0.0.1\r\n",36)&&ncCount(toolText(dlg,104),L"127.0.0.1")>=3,"tracert to this computer");
+ /* stopping */
+ toolPick(dlg,100,0);SetDlgItemTextW(dlg,101,L"127.0.0.1");SetDlgItemTextW(dlg,106,L"");toolPress(dlg,1);
+ check(!randOn(dlg,1)&&randOn(dlg,103)&&!randOn(dlg,100),"while it runs, Run and the kind are off and Stop is on");
+ toolPress(dlg,103);
+ check(ncDone(dlg,5000)&&!wcscmp(toolText(dlg,106),L"중지됨")&&randOn(dlg,1)&&!randOn(dlg,103),"Stop ends the ping before its four answers");
+ SetDlgItemTextW(dlg,106,L"");toolPress(dlg,1);
+ {DWORD t0=GetTickCount();PostMessageW(dlg,WM_COMMAND,2,0);check(toolGone(dlg)&&GetTickCount()-t0<8000,"Close while something runs ends it and closes");}
+}
+static void toolsChecks(void){
+ HMENU bar=GetMenu(frame);int at=-1;wchar_t t[40];uint64_t tabs=g_nsess;
+ for(int i=0;bar&&i<GetMenuItemCount(bar);i++){HMENU sub=GetSubMenu(bar,i);if(sub&&GetMenuItemCount(sub)==5&&GetMenuItemID(sub,0)==1080&&GetMenuItemID(sub,1)==1081&&GetMenuItemID(sub,2)==1082&&GetMenuItemID(sub,3)==1084&&GetMenuItemID(sub,4)==1083)at=i;}
+ t[0]=0;if(at>=0)GetMenuStringW(bar,at,t,40,MF_BYPOSITION);
+ check(at>=0&&!wcscmp(t,L"도구(&T)")&&at==GetMenuItemCount(bar)-2,"the menu bar has Tools before Help, with its five tools");
+ portChecks();randChecks();netChecks();hostsChecks();netcheckChecks();
+ check(g_nsess==tabs,"no tool opens a tab");
+}
 static DWORD WINAPI watcher(void*arg){
  (void)arg;
  for(int i=0;i<200&&!frame;i++){EnumThreadWindows(mainTid,onTop,0);if(!frame)Sleep(50);}
@@ -1677,6 +2021,7 @@ static DWORD WINAPI watcher(void*arg){
  if(browseMode){tabRowChecks();tooltipChecks();browseChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(settingsMode){tabRowChecks();preferencesChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(findMode){findChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
+ if(toolsMode){toolsChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(folderMode){folderChecks();tooltipChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(remoteMode){remoteChecks();PostMessageW(frame,WM_CLOSE,0,0);return 0;}
  if(pvMode){pvChecks();tooltipChecks();SendMessageW(fv,0x8000+14,0,0);PostMessageW(frame,WM_CLOSE,0,0);return 0;}
@@ -1823,9 +2168,12 @@ static DWORD WINAPI watcher(void*arg){
  closeThroughButtons();
  return 0;
 }
-static DWORD WINAPI watchdog(void*arg){(void)arg;Sleep(mftMode?170000:60000);printf("FAIL timed out\n");fflush(stdout);ExitProcess(3);}
+static DWORD WINAPI watchdog(void*arg){(void)arg;Sleep(mftMode||toolsMode?170000:60000);printf("FAIL timed out\n");fflush(stdout);ExitProcess(3);}
 int main(int argc,char**argv){
  wchar_t a[400],b[400];
+ if(argc>1&&!strcmp(argv[1],"listen"))return listenChild();
+ toolsMode=argc>1&&!strcmp(argv[1],"tools");
+ if(toolsMode)hostsFixture();
  merge3Mode=argc>1&&!strcmp(argv[1],"merge3");
  workspaceMode=argc>1&&!strcmp(argv[1],"workspace");
  mergeMode=merge3Mode||(argc>1&&!strcmp(argv[1],"merge"));
@@ -1856,7 +2204,7 @@ int main(int argc,char**argv){
  GetFullPathNameW(L"ui_a.c",400,a,NULL);GetFullPathNameW(L"ui_b.c",400,b,NULL);
  swprintf(cmdline,1200,L"bcgui.exe %ls \"%ls\" \"%ls\"",mergeMode?L"merge":L"text",a,b);
  if(merge3Mode){wcscat(cmdline,L" \"");wcscat(cmdline,a);wcscat(cmdline,L"\"");}
- if(browseMode||findMode||mftMode||settingsMode||recoverMode)wcscpy(cmdline,L"bcgui.exe");
+ if(browseMode||findMode||mftMode||settingsMode||recoverMode||toolsMode)wcscpy(cmdline,L"bcgui.exe");
  if(pvMode){wchar_t fa[400],fb[400];GetFullPathNameW(L"fp\\a",400,fa,NULL);GetFullPathNameW(L"fp\\b",400,fb,NULL);swprintf(cmdline,1200,L"bcgui.exe folder \"%ls\" \"%ls\"",fa,fb);}
  if(remoteMode){wchar_t fb[400];GetFullPathNameW(L"fc\\b",400,fb,NULL);swprintf(cmdline,1200,L"bcgui.exe folder \"sftp://tester@sftp.invalid/\" \"%ls\"",fb);}
  if(folderMode){wchar_t fa[400],fb[400];GetFullPathNameW(L"fc\\a",400,fa,NULL);GetFullPathNameW(L"fc\\b",400,fb,NULL);swprintf(cmdline,1200,L"bcgui.exe folder \"%ls\" \"%ls\"",fa,fb);}

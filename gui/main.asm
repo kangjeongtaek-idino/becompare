@@ -7,6 +7,7 @@ extern rich_key, rich_char
 extern GetModuleFileNameW, help_show, help_translate
 extern SetTimer, KillTimer, EnableWindow
 extern rc_interval_ms, rc_startup, rm_askpass
+extern tool_port_show, tool_rand_show, tool_net_show, tool_hosts_show, tool_netcheck_show
 extern OleInitialize, InitCommonControlsEx, LoadLibraryW, GetModuleHandleW
 extern CreateWindowExW, ShowWindow, UpdateWindow, GetMessageW, TranslateMessage, DispatchMessageW, LoadImageW
 extern DefWindowProcW, PostQuitMessage, DestroyWindow, SendMessageW, PostMessageW
@@ -71,6 +72,12 @@ WSTR m_file, "파일(&F)"
 WSTR m_view, "보기(&V)"
 WSTR m_sess, "세션(&S)"
 WSTR m_help, "도움말(&H)"
+WSTR m_tools, "도구(&T)"
+WSTR m_tport, "포트 사용 프로세스..."
+WSTR m_trand, "난수 생성..."
+WSTR m_tnet, "네트워크 정보..."
+WSTR m_tcheck, "네트워크 확인 (ping, tracert, nslookup, netstat, 포트)..."
+WSTR m_thosts, "hosts 파일 편집..."
 WSTR m_guide, `사용 설명서\tF1`
 WSTR s_guide_path, "help\index.html"
 WSTR s_guide_fail, "도움말을 열 수 없습니다. 프로그램과 함께 제공된 help 폴더가 bcgui.exe 옆에 있는지 확인하세요."
@@ -455,6 +462,15 @@ build_menu:
     invoke AppendMenuW, rbx, MF_STRING, IDM_SHELL_ON, &m_shon
     invoke AppendMenuW, rbx, MF_STRING, IDM_SHELL_OFF, &m_shoff
     invoke AppendMenuW, r12, MF_POPUP, rbx, &m_view
+    ; Tools: small utilities that have nothing to do with a comparison (tools.c)
+    call CreatePopupMenu
+    mov rbx, rax
+    invoke AppendMenuW, rbx, MF_STRING, IDM_TOOL_PORT, &m_tport
+    invoke AppendMenuW, rbx, MF_STRING, IDM_TOOL_RAND, &m_trand
+    invoke AppendMenuW, rbx, MF_STRING, IDM_TOOL_NET, &m_tnet
+    invoke AppendMenuW, rbx, MF_STRING, IDM_TOOL_CHECK, &m_tcheck
+    invoke AppendMenuW, rbx, MF_STRING, IDM_TOOL_HOSTS, &m_thosts
+    invoke AppendMenuW, r12, MF_POPUP, rbx, &m_tools
     ; Help
     call CreatePopupMenu
     mov rbx, rax
@@ -2274,6 +2290,16 @@ frame_proc:
     je .c_patch
     cmp eax, IDM_ABOUT
     je .c_about
+    cmp eax, IDM_TOOL_PORT
+    je .c_tport
+    cmp eax, IDM_TOOL_RAND
+    je .c_trand
+    cmp eax, IDM_TOOL_NET
+    je .c_tnet
+    cmp eax, IDM_TOOL_HOSTS
+    je .c_thosts
+    cmp eax, IDM_TOOL_CHECK
+    je .c_tcheck
     cmp eax, IDM_HELP
     je .c_help
     jmp .def
@@ -2343,6 +2369,21 @@ frame_proc:
     jmp .ok0
 .c_patch:
     invoke patch_open, rsi
+    jmp .ok0
+.c_tport:
+    invoke tool_port_show, rsi
+    jmp .ok0
+.c_trand:
+    invoke tool_rand_show, rsi
+    jmp .ok0
+.c_tnet:
+    invoke tool_net_show, rsi
+    jmp .ok0
+.c_thosts:
+    invoke tool_hosts_show, rsi
+    jmp .ok0
+.c_tcheck:
+    invoke tool_netcheck_show, rsi
     jmp .ok0
 .c_about:
     invoke msgbox, rsi, &s_about, MB_OK|MB_ICONINFO
