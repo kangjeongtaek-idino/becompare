@@ -1512,7 +1512,9 @@ static void*rcSessionOfType(uint64_t type,uint64_t from){for(uint64_t i=from;i<g
 static void rcTick(void){SendMessageW(frame,WM_TIMER,92,0);}
 static HWND recWindow;
 static BOOL CALLBACK onRecover(HWND h,LPARAM p){wchar_t c[40];(void)p;GetClassNameW(h,c,40);if(!wcscmp(c,L"BCRecover")){recWindow=h;return FALSE;}return TRUE;}
-static HWND rcDialog(void){for(int i=0;i<200;i++){recWindow=NULL;EnumThreadWindows(mainTid,onRecover,0);if(recWindow&&GetDlgItem(recWindow,3))return recWindow;Sleep(25);}return NULL;}
+/* the list is ready once the frame is disabled: the application makes the buttons, lays them out and only then
+   disables the frame, so a list found by its buttons alone could be met a moment too early */
+static HWND rcDialog(void){for(int i=0;i<200;i++){recWindow=NULL;EnumThreadWindows(mainTid,onRecover,0);if(recWindow&&GetDlgItem(recWindow,3)&&!IsWindowEnabled(frame))return recWindow;Sleep(25);}return NULL;}
 static int rcGone_(HWND h){for(int i=0;i<200&&IsWindow(h);i++)Sleep(25);return !IsWindow(h);}
 static int rcRows(HWND dlg){return (int)SendMessageW(GetDlgItem(dlg,10),LVM_GETITEMCOUNT,0,0);}
 static void rcCell(HWND dlg,int row,int col,wchar_t*out){LVITEMW it;memset(&it,0,sizeof it);it.iSubItem=col;it.pszText=out;it.cchTextMax=300;out[0]=0;SendMessageW(GetDlgItem(dlg,10),LVM_GETITEMTEXTW,row,(LPARAM)&it);}
