@@ -261,7 +261,7 @@ WinMain:
     invoke OleInitialize, 0
     lea rbx, [rsp+96]
     mov dword [rbx], 8
-    mov dword [rbx+4], 0xFF
+    mov dword [rbx+4], 0x1FF         ; ICC_WIN95_CLASSES | ICC_DATE_CLASSES (the date pickers of the file search)
     invoke InitCommonControlsEx, rbx
     invoke LoadLibraryW, &s_msftedit
     call ini_path_init

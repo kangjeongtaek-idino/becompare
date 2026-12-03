@@ -66,6 +66,10 @@ extern uint32_t th_lonly, th_ronly, th_conf;
 #define ID_FIND_CLOUD 3019
 #define ID_FIND_RESET 3020
 #define ID_FIND_DATE 3029
+#define ID_FIND_FROM 3030
+#define ID_FIND_TO 3031
+#define ID_FIND_FROMCAL 3034
+#define ID_FIND_TOCAL 3035
 #define ID_FIND_CLR 3021
 #define ID_FIND_PBROWSE 3022
 #define ID_FIND_SELALL 3023
@@ -634,6 +638,23 @@ static int dated(HWND home,const wchar_t*text,int period){
  SendMessageW(GetDlgItem(home,ID_FIND_BTN),BM_CLICK,0,0);
  return rows(home);
 }
+/* a date picker shows the local date that many days ago; a negative number switches its limit off */
+static void pickDay(HWND dtp,int days){
+ FILETIME now,loc;ULARGE_INTEGER u;SYSTEMTIME st;
+ if(days<0){SendMessageW(dtp,DTM_SETSYSTEMTIME,GDT_NONE,0);return;}
+ GetSystemTimeAsFileTime(&now);u.LowPart=now.dwLowDateTime;u.HighPart=now.dwHighDateTime;u.QuadPart-=(uint64_t)days*24*3600*10000000;
+ now.dwLowDateTime=u.LowPart;now.dwHighDateTime=u.HighPart;FileTimeToLocalFileTime(&now,&loc);FileTimeToSystemTime(&loc,&st);
+ SendMessageW(dtp,DTM_SETSYSTEMTIME,GDT_VALID,(LPARAM)&st);
+}
+/* the files of every drive modified from one day to the end of another (days ago, negative: no limit) */
+static int ranged(HWND home,int from,int to){
+ HWND dc=GetDlgItem(home,ID_FIND_DATE);
+ filtered2(home,L"",1,L"",L"",0,0);
+ SendMessageW(dc,CB_SETCURSEL,6,0);SendMessageW(home,WM_COMMAND,MAKEWPARAM(ID_FIND_DATE,CBN_SELCHANGE),(LPARAM)dc);
+ pickDay(GetDlgItem(home,ID_FIND_FROM),from);pickDay(GetDlgItem(home,ID_FIND_TO),to);
+ SendMessageW(GetDlgItem(home,ID_FIND_BTN),BM_CLICK,0,0);
+ return rows(home);
+}
 /* the checks written for one tree keep to the first tree */
 static int filtered(HWND home,const wchar_t*text,int kind,const wchar_t*ext,const wchar_t*folder){return filtered2(home,text,kind,ext,folder,1,0);}
 static int search(HWND home,const wchar_t*text){        /* every filter off: type, press the button, count the rows */
@@ -783,7 +804,7 @@ static void findChecks(void){
  check(filtered2(home,L"",0,L"",L"",2,2)==0,"the second drive has nothing in the cloud");
  /* date: the files are 1 to 5 days old */
  {HWND dc=GetDlgItem(home,ID_FIND_DATE);RECT rc,rd2,rx2;FILETIME now;ULARGE_INTEGER u;uint64_t f[6]={1,0,0,0,0,0};
-  check(dc&&SendMessageW(dc,CB_GETCOUNT,0,0)==6,"the date filter has six periods");
+  check(dc&&SendMessageW(dc,CB_GETCOUNT,0,0)==7,"the date filter has six periods and the chosen range");
   GetWindowRect(GetDlgItem(home,ID_FIND_CLOUD),&rc);GetWindowRect(dc,&rd2);GetWindowRect(GetDlgItem(home,ID_FIND_EXT),&rx2);
   check(rd2.left>=rc.right&&rx2.left>=rd2.right&&rd2.right-rd2.left>=60,"it sits between the cloud filter and the extensions");
   check(dated(home,L".",0)==5,"any date: every file");
@@ -799,6 +820,29 @@ static void findChecks(void){
   f[0]=0;f[4]=0;f[5]=1;check(find_query2(L"",ids,10,f)==0,"a period that holds nothing");
   dated(home,L"report",1);SendMessageW(GetDlgItem(home,ID_FIND_RESET),BM_CLICK,0,0);
   check(SendMessageW(dc,CB_GETCURSEL,0,0)==0&&rows(home)==2,"reset puts the date back to any date and searches again");}
+ /* chosen range: the day of the first date to the end of the day of the second, each picked from a calendar */
+ {HWND dc=GetDlgItem(home,ID_FIND_DATE),ef=GetDlgItem(home,ID_FIND_FROM),et=GetDlgItem(home,ID_FIND_TO);wchar_t cn[40]={0};RECT rd2,rf,rt,rl2;SYSTEMTIME st;
+  check(ef&&et&&!shown(ef)&&!shown(et),"the two date fields are hidden while a period is chosen");
+  GetClassNameW(ef,cn,40);
+  check(!wcscmp(cn,L"SysDateTimePick32")&&(GetWindowLongPtrW(ef,GWL_STYLE)&DTS_SHOWNONE)&&(GetWindowLongPtrW(et,GWL_STYLE)&DTS_SHOWNONE)
+        &&SendMessageW(ef,DTM_GETSYSTEMTIME,0,(LPARAM)&st)==GDT_NONE&&SendMessageW(et,DTM_GETSYSTEMTIME,0,(LPARAM)&st)==GDT_NONE,"they are date pickers that start switched off");
+  check(ranged(home,3,-1)==3,"from a day on: the files of 1, 2 and 3 days");
+  GetWindowRect(dc,&rd2);GetWindowRect(ef,&rf);GetWindowRect(et,&rt);GetWindowRect(list,&rl2);
+  check(shown(ef)&&shown(et)&&rf.top>=rd2.bottom&&rt.left>=rf.right&&rf.right-rf.left>=90&&rf.bottom<=rl2.top,"the chosen range shows the two fields in a row of their own, above the list");
+  {HWND bf=GetDlgItem(home,ID_FIND_FROMCAL),bt=GetDlgItem(home,ID_FIND_TOCAL);RECT rbf,rbt;wchar_t g[8]={0};
+   GetWindowRect(bf,&rbf);GetWindowRect(bt,&rbt);GetWindowTextW(bf,g,8);
+   check(bf&&bt&&shown(bf)&&shown(bt)&&rbf.left>=rf.right&&rbf.right<=rt.left&&rbt.left>=rt.right&&rbf.right-rbf.left>=16&&g[0]==0xE787,"each date field has a calendar button right of it");}
+  check(ranged(home,-1,4)==2,"up to a day, that day included: the files of 4 and 5 days");
+  check(ranged(home,4,3)==2,"between two days, both included: the files of 3 and 4 days");
+  check(ranged(home,2,2)==1,"one day");
+  check(ranged(home,1,5)==0,"a range that ends before it starts holds nothing");
+  check(ranged(home,-1,-1)==5,"both switched off: no limit");
+  /* picking a day in the calendar tells the view, which searches again by itself */
+  {NMDATETIMECHANGE n;memset(&n,0,sizeof n);n.nmhdr.hwndFrom=ef;n.nmhdr.idFrom=ID_FIND_FROM;n.nmhdr.code=DTN_DATETIMECHANGE;
+   pickDay(ef,2);SendMessageW(home,WM_NOTIFY,ID_FIND_FROM,(LPARAM)&n);
+   check(rows(home)==2,"a change of a date searches again without the button");}
+  ranged(home,1,-1);SendMessageW(GetDlgItem(home,ID_FIND_RESET),BM_CLICK,0,0);
+  check(SendMessageW(dc,CB_GETCURSEL,0,0)==0&&!shown(ef)&&!shown(et)&&!shown(GetDlgItem(home,ID_FIND_FROMCAL))&&!shown(GetDlgItem(home,ID_FIND_TOCAL))&&SendMessageW(ef,DTM_GETSYSTEMTIME,0,(LPARAM)&st)==GDT_NONE&&SendMessageW(et,DTM_GETSYSTEMTIME,0,(LPARAM)&st)==GDT_NONE,"reset switches the two dates off and hides them and their buttons");}
  /* the x in the name field, the reset button, the folder button */
  {HWND e=GetDlgItem(home,ID_FIND_EDIT),x=GetDlgItem(home,ID_FIND_CLR),rs=GetDlgItem(home,ID_FIND_RESET),pb=GetDlgItem(home,ID_FIND_PBROWSE),pe=GetDlgItem(home,ID_FIND_PATH);
   RECT re,rx,rr,rp,rpe;wchar_t v[700];
