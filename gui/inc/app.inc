@@ -82,6 +82,11 @@
 %define IDM_CLIP       1071
 %define IDM_PATCH      1072
 %define IDM_BLANK      1073
+%define IDM_TOOL_PORT  1080
+%define IDM_TOOL_RAND  1081
+%define IDM_TOOL_NET   1082
+%define IDM_TOOL_HOSTS 1083
+%define IDM_TOOL_CHECK 1084
 %define IDM_SHELL_ON   1061
 %define IDM_SHELL_OFF  1062
 

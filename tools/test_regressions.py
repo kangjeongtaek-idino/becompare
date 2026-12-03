@@ -21,7 +21,7 @@ def _mods():
 
 
 MODS = _mods()
-LIBS = ["-l"+s for s in "user32 gdi32 comctl32 comdlg32 shell32 ole32 oleaut32 dwmapi wininet gdiplus uxtheme shlwapi version advapi32 normaliz ws2_32 secur32 crypt32".split()]
+LIBS = ["-l"+s for s in "user32 gdi32 comctl32 comdlg32 shell32 ole32 oleaut32 dwmapi wininet gdiplus uxtheme shlwapi version advapi32 normaliz ws2_32 secur32 crypt32 iphlpapi bcrypt".split()]
 LOG = []
 def run(args, cwd=ROOT, timeout=30, expected=0, env=None):
     r = subprocess.run([str(a) for a in args], cwd=cwd, timeout=timeout, capture_output=True, text=True, errors="replace", env=env, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -41,6 +41,18 @@ run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/remote.c","-o",OUT/
 MODS.append("remote")
 run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/compare_ui.c","-o",OUT/"compare_ui.obj"])
 MODS.append("compare_ui")
+run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/tools.c","-o",OUT/"tools.obj"])
+MODS.append("tools")
+run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/tool_port.c","-o",OUT/"tool_port.obj"])
+MODS.append("tool_port")
+run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/tool_rand.c","-o",OUT/"tool_rand.obj"])
+MODS.append("tool_rand")
+run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/tool_net.c","-o",OUT/"tool_net.obj"])
+MODS.append("tool_net")
+run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/tool_hosts.c","-o",OUT/"tool_hosts.obj"])
+MODS.append("tool_hosts")
+run(["gcc","-std=c11","-O2","-Wall","-Wextra","-c",ROOT/"gui/tool_netcheck.c","-o",OUT/"tool_netcheck.obj"])
+MODS.append("tool_netcheck")
 run(["windres","res/app.rc","-O","coff","-o",OUT/"app.res.o"],ROOT/"gui")
 run(["gcc","-mwindows",*[OUT/(m+".obj") for m in MODS],OUT/"app.res.o","-o",OUT/"bcgui.exe",*LIBS])
 r=run(["python","tools/hazard.py"])
@@ -95,8 +107,8 @@ from test_concurrency import process_checks
 concurrency_checks+=process_checks(OUT/"test_concurrency.exe",fixtures/"processes",ui_env)
 ui_checks=0
 ui_env_remote=dict(ui_env,BC_UITEST_SFTPD=f'"{sys.executable}" "{ROOT/"tools/manual/mini_sftpd.py"}"')
-for mode in ["text","merge","merge3","fmerge","workspace","browse","folder","folderremote","folderpv","find","findmft","findusn","settings","recover"]:
-    r=run([OUT/"test_ui.exe",mode],fixtures/"ui",timeout=200 if mode.startswith("find") else 90,env=ui_env_remote if mode=="folderremote" else ui_env)
+for mode in ["text","merge","merge3","fmerge","workspace","browse","folder","folderremote","folderpv","find","findmft","findusn","settings","recover","tools"]:
+    r=run([OUT/"test_ui.exe",mode],fixtures/"ui",timeout=200 if mode.startswith("find") or mode=="tools" else 90,env=ui_env_remote if mode=="folderremote" else ui_env)
     if "SKIP" in r.stdout: print(r.stdout.splitlines()[0])
     (fixtures/("test_ui_"+mode+".log")).write_text(r.stdout,encoding="utf-8")
     ui_checks+=int(re.search(r"(\d+) checks, 0 failures",r.stdout).group(1))
