@@ -65,6 +65,11 @@ global home_register, home_create, ini_path_init, settings_load, recent_add, g_i
 %define ID_FIND_LTO     3033
 %define ID_FIND_FROMCAL 3034
 %define ID_FIND_TOCAL   3035
+%define ID_FIND_XEXT    3036
+%define ID_FIND_XPATH   3037
+%define ID_FIND_LXEXT   3038
+%define ID_FIND_LXPATH  3039
+%define ID_FIND_XBROWSE 3040
 %define FIND_TIMER2  78                 ; search a moment after the last key
 %define HF_CAP       4000000            ; results kept (and sorted) at most
 %define HF_DIRSORT   50000              ; sorting by folder builds two paths per comparison
@@ -113,7 +118,14 @@ WSTR s_tip_find_drive, "이 드라이브에서만 찾습니다"
 WSTR s_find_reset, "필터 초기화"
 WSTR s_find_clr, "×"
 WSTR s_find_dots, "…"
-WSTR s_tip_find_reset, "드라이브·종류·클라우드·날짜·확장자·폴더 필터를 모두 처음 상태로 되돌립니다 (검색어는 그대로)"
+WSTR s_tip_find_reset, "드라이브·종류·클라우드·날짜·확장자·폴더 필터와 제외 확장자·제외 폴더를 모두 처음 상태로 되돌립니다 (검색어는 그대로)"
+WSTR s_lbl_xext, "제외 확장자"
+WSTR s_lbl_xpath, "제외 폴더"
+WSTR s_cue_xext, "tmp;log"
+WSTR s_cue_xpath, "node_modules;.git"
+WSTR s_tip_find_xext, "이 확장자의 파일은 결과에서 뺍니다. 여러 개는 ; 로 구분 (예: tmp;log). 제외만으로는 찾지 않으며 검색어나 다른 필터와 함께 쓰입니다. 다음 실행 때도 기억합니다"
+WSTR s_tip_find_xpath, "경로에 이 글자가 든 폴더와 그 안의 항목은 결과에서 뺍니다. 여러 개는 ; 로 구분 (예: node_modules;.git). 제외만으로는 찾지 않으며 검색어나 다른 필터와 함께 쓰입니다. 다음 실행 때도 기억합니다"
+WSTR s_tip_find_xbrowse, "폴더를 골라 제외 폴더에 덧붙입니다. 그 폴더와 하위 폴더는 결과에서 빠집니다"
 WSTR s_tip_find_clr, "검색어 지우기"
 WSTR s_tip_find_pbrowse, "폴더를 골라 폴더 필터에 넣습니다. 그 폴더와 하위 폴더 안에서만 찾습니다"
 WSTR s_tip_find_cloud, "OneDrive 같은 클라우드 저장소 폴더 안의 항목을 포함할지, 뺄지, 그것만 볼지 고릅니다"
@@ -250,6 +262,9 @@ WSTR s_inifile,  "\settings.ini"
 WSTR sec_ui,     "UI"
 WSTR k_dark,     "Dark"
 WSTR sec_recent, "Recent"
+WSTR sec_find,   "Find"
+WSTR k_xext,     "ExcludeExt"
+WSTR k_xdir,     "ExcludeDir"
 WSTR f_r,        "R%d"
 
 ; 11 Tool Titles
@@ -330,6 +345,7 @@ hf_ids:  resq 1                     ; ids of the search results, in the order sh
 hf_chk:  resq 1                     ; checked state (1 byte per item in hf_ids)
 hf_chk_cnt: resq 1                  ; count of checked items
 hf_only: resq 1                     ; row + 1 the next action is for alone (0: the checked / selected rows)
+hf_xbuf: resw 512                   ; what was left out in the last run, read while the fields are made
 hf_n:    resq 1
 hf_state_il: resq 1                  ; state image list for checkboxes
 hf_key:  resq 1                     ; sort column: 0 name, 1 date, 2 type, 3 size, 4 folder
@@ -627,6 +643,7 @@ home_layout:
 
     ; 6b. File search: [ name ............................ ][ button ]
     ;                  [ drive ][ kind ][ cloud ][ date ] ext [....] folder [..........]
+    ;                  left out: ext [....] folder [..............................][...]
     ;                  from [....][cal] to [....][cal]  (only while the date filter is "기간 지정")
     movsxd rbp, ebp
     mov ecx, 26
@@ -739,7 +756,35 @@ home_layout:
     mov [rsp+248], rax
     mov rdi, [rsp+208]
     invoke MoveWindow, [rsp+248], [rsp+232], rbp, rdi, [rsp+240], 1
-    ; third row, only while the date filter is "기간 지정": from [....] to [....]
+    ; row of what is left out: ext [....] folder [..........][...]: the folder field takes what is left
+    mov ecx, 32
+    call scl
+    add ebp, eax
+    mov eax, r12d
+    mov [rsp+232], rax
+    FLEFT ID_FIND_LXEXT, 84
+    FLEFT ID_FIND_XEXT, 140
+    FLEFT ID_FIND_LXPATH, 68
+    mov rdi, [rsp+216]
+    sub rdi, [rsp+232]
+    sub rdi, [rsp+200]
+    sub rdi, [rsp+192]
+    cmp edi, 40
+    jge .fxw
+    mov edi, 40
+.fxw:
+    invoke GetDlgItem, rsi, ID_FIND_XPATH
+    mov [rsp+248], rax
+    invoke MoveWindow, [rsp+248], [rsp+232], rbp, rdi, [rsp+240], 1
+    mov rax, [rsp+232]
+    add rax, rdi
+    add rax, [rsp+192]
+    mov [rsp+232], rax
+    invoke GetDlgItem, rsi, ID_FIND_XBROWSE
+    mov [rsp+248], rax
+    mov rdi, [rsp+200]
+    invoke MoveWindow, [rsp+248], [rsp+232], rbp, rdi, [rsp+240], 1
+    ; next row, only while the date filter is "기간 지정": from [....] to [....]
     invoke GetDlgItem, rsi, ID_FIND_DATE
     invoke SendMessageW, rax, 0x0147, 0, 0            ; CB_GETCURSEL
     mov qword [rsp+208], 0           ; SW_HIDE
@@ -990,6 +1035,23 @@ home_proc:
     mov rbx, rax
     invoke SendMessageW, rbx, 0x1501, 1, &s_cue_path
     invoke tip_add, rbx, &s_tip_find_path
+    ; what is left out: extensions, folders (with a button that adds a chosen folder)
+    invoke mk, rsi, &cn_static, &s_lbl_xext, 0x0202, ID_FIND_LXEXT
+    invoke mk, rsi, &cn_static, &s_lbl_xpath, 0x0202, ID_FIND_LXPATH
+    ; both fields start with what they held when they were last left (settings: [Find] ExcludeExt, ExcludeDir)
+    invoke GetPrivateProfileStringW, &sec_find, &k_xext, &s_empty, &hf_xbuf, 98, &g_ini
+    invoke mk, rsi, &cn_edit, &hf_xbuf, WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP, ID_FIND_XEXT
+    mov rbx, rax
+    invoke SendMessageW, rbx, 0x1501, 1, &s_cue_xext
+    invoke tip_add, rbx, &s_tip_find_xext
+    invoke GetPrivateProfileStringW, &sec_find, &k_xdir, &s_empty, &hf_xbuf, 501, &g_ini
+    invoke mk, rsi, &cn_edit, &hf_xbuf, WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP, ID_FIND_XPATH
+    mov rbx, rax
+    invoke SendMessageW, rbx, 0x1501, 1, &s_cue_xpath
+    invoke SendMessageW, rbx, 0x00C5, 500, 0          ; EM_SETLIMITTEXT: what a search reads
+    invoke tip_add, rbx, &s_tip_find_xpath
+    invoke mk, rsi, &cn_button, &s_find_dots, WS_TABSTOP, ID_FIND_XBROWSE
+    invoke tip_add, rax, &s_tip_find_xbrowse
     invoke mk, rsi, &cn_combo, &s_empty, 3|WS_VSCROLL|WS_TABSTOP, ID_FIND_DRIVE
     mov rbx, rax
     invoke SendMessageW, rbx, 0x0143, 0, &s_fd_all
@@ -1100,6 +1162,10 @@ home_proc:
     je .find_edit
     cmp eax, ID_FIND_PATH
     je .find_edit
+    cmp eax, ID_FIND_XEXT
+    je .find_xedit
+    cmp eax, ID_FIND_XPATH
+    je .find_xedit
     cmp eax, ID_FIND_KIND
     je .find_kind
     cmp eax, ID_FIND_DRIVE
@@ -1114,6 +1180,8 @@ home_proc:
     je .find_reset
     cmp eax, ID_FIND_PBROWSE
     je .find_browse
+    cmp eax, ID_FIND_XBROWSE
+    je .find_xbrowse
     cmp eax, ID_FIND_FROMCAL
     je .find_cal
     cmp eax, ID_FIND_TOCAL
@@ -1222,6 +1290,14 @@ home_proc:
     invoke home_find_menu, rsi, r12, r13
     xor eax, eax
     EPILOG 192
+.find_xedit:                          ; a field of what is left out: remembered when it is left
+    mov rax, r12
+    shr eax, 16
+    cmp eax, 0x0200                   ; EN_KILLFOCUS
+    jne .find_edit
+    invoke home_find_xsave, rsi
+    xor eax, eax
+    EPILOG 192
 .find_edit:
     mov rax, r12
     shr eax, 16
@@ -1240,6 +1316,7 @@ home_proc:
     jmp .find
 .find_reset:                          ; every filter back to its first state; the name stays
     invoke home_find_reset, rsi
+    invoke home_find_xsave, rsi
     invoke home_layout, rsi
     jmp .find
 .find_cal:                            ; calendar button: open the calendar of the date picker left of it
@@ -1251,9 +1328,15 @@ home_proc:
     xor eax, eax
     EPILOG 192
 .find_browse:                         ; choose the folder for the folder filter
-    invoke home_find_browse, rsi
+    invoke home_find_browse, rsi, 0
     test eax, eax
     jz .none
+    jmp .find
+.find_xbrowse:                        ; choose a folder to leave out
+    invoke home_find_browse, rsi, 1
+    test eax, eax
+    jz .none
+    invoke home_find_xsave, rsi
     jmp .find
 .find_selall:
     invoke home_find_selall, rsi
@@ -1495,7 +1578,8 @@ home_find_x:
     invoke ShowWindow, rax, rbx
     EPILOG 64
 
-; home_find_reset(hwnd): all drives, every kind, cloud included, any date, no extensions, no folder
+; home_find_reset(hwnd): all drives, every kind, cloud included, any date, no extensions, no folder,
+;   nothing left out
 home_find_reset:
     PROLOG 64
     mov rsi, rcx
@@ -1515,25 +1599,105 @@ home_find_reset:
     invoke SetWindowTextW, rax, &s_empty
     invoke GetDlgItem, rsi, ID_FIND_PATH
     invoke SetWindowTextW, rax, &s_empty
+    invoke GetDlgItem, rsi, ID_FIND_XEXT
+    invoke SetWindowTextW, rax, &s_empty
+    invoke GetDlgItem, rsi, ID_FIND_XPATH
+    invoke SetWindowTextW, rax, &s_empty
     EPILOG 64
 
-; home_find_browse(hwnd) -> eax 1 when a folder was chosen: its path becomes the folder filter
-home_find_browse:
-    PROLOG 1200
+; home_find_xsave(hwnd): keep the two fields of what is left out in the settings for the next run. Written
+;   only when a text differs from what is stored.
+%define HX_CUR  96                   ; wchar[512]: text of the field -> 1120
+%define HX_OLD  1120                 ; wchar[512]: what the settings hold -> 2144
+home_find_xsave:
+    PROLOG 2160
     mov rsi, rcx
-    mov word [rsp+96], 0
-    invoke browse_folder, rsi, &rsp+96
+    invoke cfg_begin, &g_ini
+    test eax, eax
+    jz .ret
+    xor r13d, r13d
+.one:
+    mov ebx, ID_FIND_XEXT
+    lea r12, [k_xext]
+    test r13d, r13d
+    jz .go
+    mov ebx, ID_FIND_XPATH
+    lea r12, [k_xdir]
+.go:
+    invoke GetDlgItem, rsi, rbx
+    invoke GetWindowTextW, rax, &rsp+HX_CUR, 510
+    invoke GetPrivateProfileStringW, &sec_find, r12, &s_empty, &rsp+HX_OLD, 510, &g_ini
+    invoke wcscmp, &rsp+HX_CUR, &rsp+HX_OLD
+    test eax, eax
+    jz .same
+    invoke WritePrivateProfileStringW, &sec_find, r12, &rsp+HX_CUR, &g_ini
+.same:
+    inc r13d
+    cmp r13d, 2
+    jb .one
+    call cfg_end
+.ret:
+    EPILOG 2160
+
+; home_find_browse(hwnd, left out) -> eax 1 when a folder was chosen: its path becomes the folder filter, or
+;   with left out = 1 is added to the folders left out (after a ; when there are some already; not when the
+;   field would hold more than a search reads: 0)
+%define HB_DIR  96                   ; wchar[520]: the chosen folder -> 1136
+%define HB_TXT  1136                 ; wchar[1040]: the folders left out so far, then with the new one -> 3216
+home_find_browse:
+    PROLOG 3232
+    mov rsi, rcx
+    mov r12, rdx
+    mov word [rsp+HB_DIR], 0
+    invoke browse_folder, rsi, &rsp+HB_DIR
     test eax, eax
     jz .no
-    cmp word [rsp+96], 0
+    cmp word [rsp+HB_DIR], 0
     je .no
+    test r12, r12
+    jnz .add
     invoke GetDlgItem, rsi, ID_FIND_PATH
-    invoke SetWindowTextW, rax, &rsp+96
+    invoke SetWindowTextW, rax, &rsp+HB_DIR
     mov eax, 1
-    EPILOG 1200
+    EPILOG 3232
+.add:
+    invoke GetDlgItem, rsi, ID_FIND_XPATH
+    mov rbx, rax
+    invoke GetWindowTextW, rbx, &rsp+HB_TXT, 510
+    movsxd rcx, eax                  ; length of what is there
+    lea rdi, [rsp+HB_TXT]
+    test ecx, ecx
+    jz .cp
+    cmp word [rdi+rcx*2-2], ';'
+    je .cp
+    mov word [rdi+rcx*2], ';'
+    inc ecx
+.cp:
+    lea r8, [rsp+HB_DIR]
+    xor edx, edx
+.len:
+    cmp word [r8+rdx*2], 0
+    je .fit
+    inc edx
+    jmp .len
+.fit:                                ; a search reads 500 characters: a path cut short would leave out more
+    lea eax, [rcx+rdx]
+    cmp eax, 500
+    ja .no
+    xor edx, edx
+.c:
+    movzx eax, word [r8+rdx*2]
+    mov [rdi+rcx*2], ax
+    inc ecx
+    inc edx
+    test eax, eax
+    jnz .c
+    invoke SetWindowTextW, rbx, rdi
+    mov eax, 1
+    EPILOG 3232
 .no:
     xor eax, eax
-    EPILOG 1200
+    EPILOG 3232
 
 ; home_find_init_il(hList): creates state image list with checkbox states (1=unchecked, 2=checked)
 home_find_init_il:
@@ -1645,10 +1809,12 @@ home_find_drives:
 %define HF_ST   696                  ; state of the listing before the search
 %define HF_EXT  704                  ; wchar[100]: extensions typed, turned into a list -> 904
 %define HF_PTX  904                  ; wchar[120]: folder filter -> 1144
-%define HF_FLT  1144                 ; filter for find_query2 (48) -> 1192
-%define HF_NOW  1192                 ; FILETIME: now, then the start of the period
-%define HF_LFT  1200                 ; FILETIME in local time
-%define HF_SYS  1208                 ; SYSTEMTIME (16) -> 1224
+%define HF_FLT  1144                 ; filter for find_query2 (64) -> 1208
+%define HF_NOW  1208                 ; FILETIME: now, then the start of the period
+%define HF_LFT  1216                 ; FILETIME in local time
+%define HF_SYS  1224                 ; SYSTEMTIME (16) -> 1240
+%define HF_XEX  1240                 ; wchar[100]: extensions left out, turned into a list -> 1440
+%define HF_XPT  1440                 ; wchar[520]: folders left out, turned into a list -> 2480
 %define HF_DAY  864000000000         ; a day in FILETIME units
 ; hf_date(date picker, next) -> rax the start of the day it shows in local time, as a FILETIME (UTC); with
 ;   next = 1 the start of the day after it. 0 when its check box is off (no limit).
@@ -1677,8 +1843,110 @@ hf_date:
     xor eax, eax
     EPILOG 160
 
+; hf_dirlist(text) -> eax characters of the list made of it in place (never longer than the text and one
+;   more character): "node_modules; .git ;" -> "node_modules" ".git" "". Texts are divided by ; and lose the
+;   spaces around them.
+hf_dirlist:
+    PROLOG 64
+    mov rdi, rcx
+    xor ecx, ecx                     ; read
+    xor edx, edx                     ; write
+.s:
+    movzx eax, word [rdi+rcx*2]
+    test eax, eax
+    jz .end
+    cmp eax, ';'
+    je .sk
+    cmp eax, ' '
+    jne .item
+.sk:
+    inc ecx
+    jmp .s
+.item:
+    mov r8d, edx                     ; end of the text: after its last character that is not a space
+.i:
+    movzx eax, word [rdi+rcx*2]
+    test eax, eax
+    jz .close
+    cmp eax, ';'
+    je .close
+    mov [rdi+rdx*2], ax
+    inc ecx
+    inc edx
+    cmp eax, ' '
+    je .i
+    mov r8d, edx
+    jmp .i
+.close:
+    mov edx, r8d
+    mov word [rdi+rdx*2], 0
+    inc edx
+    test eax, eax
+    jz .end
+    inc ecx
+    jmp .s
+.end:
+    mov word [rdi+rdx*2], 0
+    mov eax, edx
+    EPILOG 64
+
+; hf_extlist(text) -> eax characters of the list made of it in place (never longer than the text and one more
+;   character), in lower case: "pdf; *.docx , .TXT" -> "pdf" "docx" "txt" ""
+hf_extlist:
+    PROLOG 64
+    mov rdi, rcx
+    xor ecx, ecx                     ; read
+    xor edx, edx                     ; write
+.xs:
+    movzx eax, word [rdi+rcx*2]
+    test eax, eax
+    jz .xend
+    cmp eax, ';'
+    je .xskip
+    cmp eax, ','
+    je .xskip
+    cmp eax, ' '
+    je .xskip
+    cmp eax, '*'
+    je .xskip
+    cmp eax, '.'
+    jne .xitem
+.xskip:
+    inc ecx
+    jmp .xs
+.xitem:
+    movzx eax, word [rdi+rcx*2]
+    test eax, eax
+    jz .xclose
+    cmp eax, ';'
+    je .xclose
+    cmp eax, ','
+    je .xclose
+    cmp eax, ' '
+    je .xclose
+    mov [rdi+rdx*2], ax
+    inc ecx
+    inc edx
+    jmp .xitem
+.xclose:
+    mov word [rdi+rdx*2], 0
+    inc edx
+    test eax, eax
+    jz .xend
+    inc ecx
+    jmp .xs
+.xend:
+    mov word [rdi+rdx*2], 0
+    mov ebx, edx                     ; characters of the list
+    test ebx, ebx
+    jz .d
+    invoke CharLowerBuffW, rdi, rbx
+.d:
+    mov eax, ebx
+    EPILOG 64
+
 home_find:
-    PROLOG 1232
+    PROLOG 2496
     mov rsi, rcx
     invoke co_changes_poll, &find_forget_path, [fi_state]
     cmp qword [hf_ids], 0
@@ -1701,6 +1969,10 @@ home_find:
     invoke GetWindowTextW, rax, &rsp+HF_EXT, 97
     invoke GetDlgItem, rsi, ID_FIND_PATH
     invoke GetWindowTextW, rax, &rsp+HF_PTX, 119
+    invoke GetDlgItem, rsi, ID_FIND_XEXT
+    invoke GetWindowTextW, rax, &rsp+HF_XEX, 97
+    invoke GetDlgItem, rsi, ID_FIND_XPATH
+    invoke GetWindowTextW, rax, &rsp+HF_XPT, 510
     invoke GetDlgItem, rsi, ID_FIND_KIND
     invoke SendMessageW, rax, 0x0147, 0, 0            ; CB_GETCURSEL
     movsxd r14, eax
@@ -1787,54 +2059,18 @@ home_find:
     invoke hf_date, rax, 1
     mov [rsp+HF_FLT+40], rax
 .dnone:
-    ; extensions typed: "pdf; *.docx , .txt" -> "pdf" "docx" "txt" "" (in place, never longer than the text)
+    ; what is left out: lists of extensions and of folder texts (they narrow a search, they are not one)
+    invoke hf_extlist, &rsp+HF_XEX
+    lea rax, [rsp+HF_XEX]
+    mov [rsp+HF_FLT+48], rax
+    invoke hf_dirlist, &rsp+HF_XPT
+    lea rax, [rsp+HF_XPT]
+    mov [rsp+HF_FLT+56], rax
+    ; extensions typed: "pdf; *.docx , .txt" -> "pdf" "docx" "txt" ""
     lea rdi, [rsp+HF_EXT]
-    xor ecx, ecx                     ; read
-    xor edx, edx                     ; write
-.xs:
-    movzx eax, word [rdi+rcx*2]
+    invoke hf_extlist, rdi
     test eax, eax
-    jz .xend
-    cmp eax, ';'
-    je .xskip
-    cmp eax, ','
-    je .xskip
-    cmp eax, ' '
-    je .xskip
-    cmp eax, '*'
-    je .xskip
-    cmp eax, '.'
-    jne .xitem
-.xskip:
-    inc ecx
-    jmp .xs
-.xitem:
-    movzx eax, word [rdi+rcx*2]
-    test eax, eax
-    jz .xclose
-    cmp eax, ';'
-    je .xclose
-    cmp eax, ','
-    je .xclose
-    cmp eax, ' '
-    je .xclose
-    mov [rdi+rdx*2], ax
-    inc ecx
-    inc edx
-    jmp .xitem
-.xclose:
-    mov word [rdi+rdx*2], 0
-    inc edx
-    test eax, eax
-    jz .xend
-    inc ecx
-    jmp .xs
-.xend:
-    mov word [rdi+rdx*2], 0
-    mov r15d, edx                    ; characters of the list
-    test r15d, r15d
     jz .noext
-    invoke CharLowerBuffW, rdi, r15
     mov [rsp+HF_FLT+8], rdi          ; typed extensions replace those of the kind
     cmp qword [rsp+HF_FLT], 0
     jne .noext
@@ -1865,7 +2101,7 @@ home_find:
     invoke GetDlgItem, rsi, ID_RLABEL
     invoke SetWindowTextW, rax, &s_rlabel
     mov qword [hf_chk_cnt], 0
-    EPILOG 1232
+    EPILOG 2496
 .q:
     call find_start
     ; the state from before the search decides whether to search again: a listing that ends while this
@@ -1911,11 +2147,11 @@ home_find:
     cmp qword [rsp+HF_ST], 2
     je .kill
     invoke SetTimer, rsi, FIND_TIMER, 700, 0
-    EPILOG 1232
+    EPILOG 2496
 .kill:
     invoke KillTimer, rsi, FIND_TIMER
 .ret:
-    EPILOG 1232
+    EPILOG 2496
 
 ; home_find_resort(hwnd): put the results in the order of the sort column and mark that column's header
 %define HR_HD   80                   ; HDITEMW (72) -> 152
