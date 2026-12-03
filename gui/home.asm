@@ -762,7 +762,7 @@ home_layout:
     add ebp, eax
     mov eax, r12d
     mov [rsp+232], rax
-    FLEFT ID_FIND_LXEXT, 84
+    FLEFT ID_FIND_LXEXT, 68
     FLEFT ID_FIND_XEXT, 140
     FLEFT ID_FIND_LXPATH, 68
     mov rdi, [rsp+216]
@@ -1036,7 +1036,7 @@ home_proc:
     invoke SendMessageW, rbx, 0x1501, 1, &s_cue_path
     invoke tip_add, rbx, &s_tip_find_path
     ; what is left out: extensions, folders (with a button that adds a chosen folder)
-    invoke mk, rsi, &cn_static, &s_lbl_xext, 0x0202, ID_FIND_LXEXT
+    invoke mk, rsi, &cn_static, &s_lbl_xext, 0x0200, ID_FIND_LXEXT       ; SS_LEFT | SS_CENTERIMAGE: starts where the row above does
     invoke mk, rsi, &cn_static, &s_lbl_xpath, 0x0202, ID_FIND_LXPATH
     ; both fields start with what they held when they were last left (settings: [Find] ExcludeExt, ExcludeDir)
     invoke GetPrivateProfileStringW, &sec_find, &k_xext, &s_empty, &hf_xbuf, 98, &g_ini
