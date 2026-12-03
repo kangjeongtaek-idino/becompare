@@ -368,6 +368,9 @@ find_path:
 ;   filter + 16 dq  text that the path of the item's folder must contain, any case (or 0)
 ;   filter + 24 dd  drive: 0 all, n = the n-th listed tree only (find_volname(n-1))
 ;   filter + 28 dd  cloud storage: 0 included, 1 left out, 2 only
+;   filter + 32 dq  modified at or after this time (FILETIME; 0 = no lower limit)
+;   filter + 40 dq  modified before this time (FILETIME; 0 = no upper limit)
+;                   with either limit set, items whose time is unknown (0) are left out
 ;   The first `capacity` ids are stored; the whole index (or drive) is always scanned. With a filter the
 ;   text may be empty (every name that passes the filter); with nothing to look for the result is 0.
 ;   Searches run on the user interface thread only: the folder filter uses two static buffers.
@@ -377,10 +380,12 @@ find_path:
 %define FQ_PLEN  2128                ; length of the folder filter
 %define FQ_END   2136                ; id where the scan stops
 %define FQ_CLOUD 2144
+%define FQ_TMIN  2152
+%define FQ_TMAX  2160
 find_query:
     xor r9d, r9d
 find_query2:
-    PROLOG 2160
+    PROLOG 2176
     mov rsi, rcx
     mov rdi, rdx
     mov r12d, r8d
@@ -405,6 +410,8 @@ find_query2:
     mov qword [rsp+FQ_EXT], 0
     mov qword [rsp+FQ_PLEN], 0
     mov qword [rsp+FQ_CLOUD], 0
+    mov qword [rsp+FQ_TMIN], 0
+    mov qword [rsp+FQ_TMAX], 0
     mov rax, [fi_vis]
     mov [rsp+FQ_END], rax
     mov ebx, 1                       ; first id
@@ -412,6 +419,10 @@ find_query2:
     mov rsi, [rsp+FQ_FLT]
     test rsi, rsi
     jz .nof
+    mov rax, [rsi+32]
+    mov [rsp+FQ_TMIN], rax
+    mov rax, [rsi+40]
+    mov [rsp+FQ_TMAX], rax
     mov eax, [rsi]
     mov [rsp+FQ_KIND], rax
     mov eax, [rsi+28]
@@ -464,6 +475,8 @@ find_query2:
     or rax, [rsp+FQ_KIND]
     or rax, [rsp+FQ_EXT]
     or rax, [rsp+FQ_PLEN]
+    or rax, [rsp+FQ_TMIN]
+    or rax, [rsp+FQ_TMAX]
     jz .zero                         ; nothing to look for
     movzx r15d, word [rsp+96]        ; first character of the text
     xor ebp, ebp                     ; found
@@ -489,6 +502,21 @@ find_query2:
     test edx, 1
     jz .next                         ; folders only
 .kok:
+    ; ---- date: modified inside [min, max); an unknown time never is
+    mov rcx, [rsp+FQ_TMIN]
+    or rcx, [rsp+FQ_TMAX]
+    jz .tok
+    mov rcx, [r8+rax+FI_TIME]
+    test rcx, rcx
+    jz .next
+    cmp rcx, [rsp+FQ_TMIN]
+    jb .next
+    mov rdx, [rsp+FQ_TMAX]
+    test rdx, rdx
+    jz .tok
+    cmp rcx, rdx
+    jae .next
+.tok:
     movzx ecx, word [r8+rax+FI_LEN]
     mov esi, ecx                     ; name length
     mov edx, [r8+rax+FI_NAME]
@@ -662,10 +690,10 @@ find_query2:
     jmp .id
 .done:
     mov eax, ebp
-    EPILOG 2160
+    EPILOG 2176
 .zero:
     xor eax, eax
-    EPILOG 2160
+    EPILOG 2176
 
 ; find_forget(id): invalidate a confirmed missing item without moving indexed entries.
 find_forget:

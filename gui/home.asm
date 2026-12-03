@@ -23,6 +23,7 @@ extern cfg_begin, cfg_end
 extern co_changes_publish, co_changes_poll, find_forget_path
 extern find_sort, find_time, find_size, find_flags, find_name, find_parent, find_volcount, find_volname
 extern lv_dark_header, fmt_size, FileTimeToLocalFileTime, FileTimeToSystemTime, malloc
+extern SystemTimeToFileTime, LocalFileTimeToFileTime
 extern browse_folder, GetWindowTextLengthW, SetWindowPos
 extern ShellExecuteW, CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu, ScreenToClient, GetWindowRect
 extern OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard, GlobalAlloc, GlobalLock, GlobalUnlock
@@ -57,6 +58,7 @@ global home_register, home_create, ini_path_init, settings_load, recent_add, g_i
 %define ID_FIND_EMAIL   3026
 %define ID_FIND_DEL     3027
 %define ID_FIND_PROPS   3028
+%define ID_FIND_DATE    3029
 %define FIND_TIMER2  78                 ; search a moment after the last key
 %define HF_CAP       4000000            ; results kept (and sorted) at most
 %define HF_DIRSORT   50000              ; sorting by folder builds two paths per comparison
@@ -104,7 +106,7 @@ WSTR s_tip_find_drive, "이 드라이브에서만 찾습니다"
 WSTR s_find_reset, "필터 초기화"
 WSTR s_find_clr, "×"
 WSTR s_find_dots, "…"
-WSTR s_tip_find_reset, "드라이브·종류·클라우드·확장자·폴더 필터를 모두 처음 상태로 되돌립니다 (검색어는 그대로)"
+WSTR s_tip_find_reset, "드라이브·종류·클라우드·날짜·확장자·폴더 필터를 모두 처음 상태로 되돌립니다 (검색어는 그대로)"
 WSTR s_tip_find_clr, "검색어 지우기"
 WSTR s_tip_find_pbrowse, "폴더를 골라 폴더 필터에 넣습니다. 그 폴더와 하위 폴더 안에서만 찾습니다"
 WSTR s_tip_find_cloud, "OneDrive 같은 클라우드 저장소 폴더 안의 항목을 포함할지, 뺄지, 그것만 볼지 고릅니다"
@@ -112,6 +114,13 @@ WSTR s_fd_all, "모든 드라이브"
 WSTR s_fc0, "클라우드 포함"
 WSTR s_fc1, "클라우드 제외"
 WSTR s_fc2, "클라우드만"
+WSTR s_tip_find_date, "수정한 날짜가 이 기간에 드는 것만 찾습니다. 날짜를 알 수 없는 항목은 빠집니다"
+WSTR s_fdt0, "모든 날짜"
+WSTR s_fdt1, "오늘"
+WSTR s_fdt2, "최근 7일"
+WSTR s_fdt3, "최근 30일"
+WSTR s_fdt4, "올해"
+WSTR s_fdt5, "1년 이상 지남"
 WSTR s_fcol0, "이름"
 WSTR s_fcol1, "수정한 날짜"
 WSTR s_fcol2, "유형"
@@ -601,7 +610,7 @@ home_layout:
     add ebp, eax                     ; y of the file search row = bottom of buttons + scl(22)
 
     ; 6b. File search: [ name ............................ ][ button ]
-    ;                  [ drive ][ kind ][ cloud ] ext [....] folder [..........]
+    ;                  [ drive ][ kind ][ cloud ][ date ] ext [....] folder [..........]
     movsxd rbp, ebp
     mov ecx, 26
     call scl
@@ -671,6 +680,7 @@ home_layout:
     FLEFT ID_FIND_DRIVE, 130, 300
     FLEFT ID_FIND_KIND, 120, 300
     FLEFT ID_FIND_CLOUD, 130, 200
+    FLEFT ID_FIND_DATE, 120, 300
     FLEFT ID_FIND_LEXT, 44
     FLEFT ID_FIND_EXT, 120
     FLEFT ID_FIND_LPATH, 30
@@ -946,6 +956,16 @@ home_proc:
     invoke SendMessageW, rbx, 0x0143, 0, &s_fc2
     invoke SendMessageW, rbx, 0x014E, 0, 0
     invoke tip_add, rbx, &s_tip_find_cloud
+    invoke mk, rsi, &cn_combo, &s_empty, 3|WS_VSCROLL|WS_TABSTOP, ID_FIND_DATE
+    mov rbx, rax
+    invoke SendMessageW, rbx, 0x0143, 0, &s_fdt0
+    invoke SendMessageW, rbx, 0x0143, 0, &s_fdt1
+    invoke SendMessageW, rbx, 0x0143, 0, &s_fdt2
+    invoke SendMessageW, rbx, 0x0143, 0, &s_fdt3
+    invoke SendMessageW, rbx, 0x0143, 0, &s_fdt4
+    invoke SendMessageW, rbx, 0x0143, 0, &s_fdt5
+    invoke SendMessageW, rbx, 0x014E, 0, 0
+    invoke tip_add, rbx, &s_tip_find_date
     ; results: a details list like Explorer's; a click on a column header sorts by it
     invoke mk, rsi, &cn_lview, 0, LVS_REPORT|LVS_OWNERDATA|LVS_SHOWSELALWAYS|WS_TABSTOP|WS_BORDER, ID_FIND_LIST
     mov rbx, rax
@@ -1016,6 +1036,8 @@ home_proc:
     cmp eax, ID_FIND_DRIVE
     je .find_kind
     cmp eax, ID_FIND_CLOUD
+    je .find_kind
+    cmp eax, ID_FIND_DATE
     je .find_kind
     cmp eax, ID_FIND_CLR
     je .find_clr
@@ -1376,7 +1398,7 @@ home_find_x:
     invoke ShowWindow, rax, rbx
     EPILOG 64
 
-; home_find_reset(hwnd): all drives, every kind, cloud included, no extensions, no folder
+; home_find_reset(hwnd): all drives, every kind, cloud included, any date, no extensions, no folder
 home_find_reset:
     PROLOG 64
     mov rsi, rcx
@@ -1385,6 +1407,8 @@ home_find_reset:
     invoke GetDlgItem, rsi, ID_FIND_KIND
     invoke SendMessageW, rax, 0x014E, 0, 0
     invoke GetDlgItem, rsi, ID_FIND_CLOUD
+    invoke SendMessageW, rax, 0x014E, 0, 0
+    invoke GetDlgItem, rsi, ID_FIND_DATE
     invoke SendMessageW, rax, 0x014E, 0, 0
     invoke GetDlgItem, rsi, ID_FIND_EXT
     invoke SetWindowTextW, rax, &s_empty
@@ -1520,9 +1544,13 @@ home_find_drives:
 %define HF_ST   696                  ; state of the listing before the search
 %define HF_EXT  704                  ; wchar[100]: extensions typed, turned into a list -> 904
 %define HF_PTX  904                  ; wchar[120]: folder filter -> 1144
-%define HF_FLT  1144                 ; filter for find_query2 (32) -> 1176
+%define HF_FLT  1144                 ; filter for find_query2 (48) -> 1192
+%define HF_NOW  1192                 ; FILETIME: now, then the start of the period
+%define HF_LFT  1200                 ; FILETIME in local time
+%define HF_SYS  1208                 ; SYSTEMTIME (16) -> 1224
+%define HF_DAY  864000000000         ; a day in FILETIME units
 home_find:
-    PROLOG 1184
+    PROLOG 1232
     mov rsi, rcx
     invoke co_changes_poll, &find_forget_path, [fi_state]
     cmp qword [hf_ids], 0
@@ -1574,6 +1602,52 @@ home_find:
     xor eax, eax
 .cld:
     mov [rsp+HF_FLT+28], eax         ; cloud storage: 0 included, 1 left out, 2 only
+    ; date: 0 any, 1 today, 2 the last 7 days, 3 the last 30 days, 4 this year, 5 more than a year ago
+    mov qword [rsp+HF_FLT+32], 0     ; modified at or after
+    mov qword [rsp+HF_FLT+40], 0     ; modified before
+    invoke GetDlgItem, rsi, ID_FIND_DATE
+    invoke SendMessageW, rax, 0x0147, 0, 0
+    mov ebx, eax
+    cmp ebx, 1
+    jl .dnone
+    cmp ebx, 5
+    jg .dnone
+    invoke GetSystemTimeAsFileTime, &rsp+HF_NOW
+    mov rax, [rsp+HF_NOW]
+    cmp ebx, 2
+    je .d7
+    cmp ebx, 3
+    je .d30
+    cmp ebx, 5
+    je .dold
+    ; today / this year: from local midnight of today / of January 1st
+    invoke FileTimeToLocalFileTime, &rsp+HF_NOW, &rsp+HF_LFT
+    invoke FileTimeToSystemTime, &rsp+HF_LFT, &rsp+HF_SYS
+    mov qword [rsp+HF_SYS+8], 0      ; hour, minute, second, millisecond
+    cmp ebx, 4
+    jne .dday
+    mov word [rsp+HF_SYS+2], 1       ; month
+    mov word [rsp+HF_SYS+6], 1       ; day
+.dday:
+    invoke SystemTimeToFileTime, &rsp+HF_SYS, &rsp+HF_LFT
+    invoke LocalFileTimeToFileTime, &rsp+HF_LFT, &rsp+HF_NOW
+    mov rax, [rsp+HF_NOW]
+    jmp .dmin
+.d7:
+    mov rcx, 7*HF_DAY
+    sub rax, rcx
+    jmp .dmin
+.d30:
+    mov rcx, 30*HF_DAY
+    sub rax, rcx
+.dmin:
+    mov [rsp+HF_FLT+32], rax
+    jmp .dnone
+.dold:
+    mov rcx, 365*HF_DAY
+    sub rax, rcx
+    mov [rsp+HF_FLT+40], rax
+.dnone:
     ; extensions typed: "pdf; *.docx , .txt" -> "pdf" "docx" "txt" "" (in place, never longer than the text)
     lea rdi, [rsp+HF_EXT]
     xor ecx, ecx                     ; read
@@ -1638,6 +1712,8 @@ home_find:
     or rax, [rsp+HF_FLT]
     or rax, [rsp+HF_FLT+8]
     or rax, [rsp+HF_FLT+24]
+    or rax, [rsp+HF_FLT+32]
+    or rax, [rsp+HF_FLT+40]
     jnz .q
     invoke KillTimer, rsi, FIND_TIMER
     mov qword [hf_n], 0
@@ -1650,7 +1726,7 @@ home_find:
     invoke GetDlgItem, rsi, ID_RLABEL
     invoke SetWindowTextW, rax, &s_rlabel
     mov qword [hf_chk_cnt], 0
-    EPILOG 1184
+    EPILOG 1232
 .q:
     call find_start
     ; the state from before the search decides whether to search again: a listing that ends while this
@@ -1696,11 +1772,11 @@ home_find:
     cmp qword [rsp+HF_ST], 2
     je .kill
     invoke SetTimer, rsi, FIND_TIMER, 700, 0
-    EPILOG 1184
+    EPILOG 1232
 .kill:
     invoke KillTimer, rsi, FIND_TIMER
 .ret:
-    EPILOG 1184
+    EPILOG 1232
 
 ; home_find_resort(hwnd): put the results in the order of the sort column and mark that column's header
 %define HR_HD   80                   ; HDITEMW (72) -> 152
